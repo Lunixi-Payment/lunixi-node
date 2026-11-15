@@ -10,6 +10,7 @@ const { CheckoutForm, validatePaymentPageUrl } = require('./payment/checkout-for
 const { PaymentLinkClient } = require('./payment/payment-link-client');
 const paymentLinkValues = require('./payment/payment-link-values');
 const paymentMethodValues = require('./payment/payment-method-values');
+const bankTransferValues = require('./payment/bank-transfer-values');
 const promissoryNoteValues = require('./payment/promissory-note-values');
 const splitPaymentValues = require('./payment/split-payment-values');
 const { SplitPaymentRequest } = require('./payment/split-payment-request');
@@ -29,6 +30,25 @@ const { PhysicalPosClient } = require('./physical-pos/physical-pos-client');
 const { PhysicalPosManagementClient } = require('./physical-pos/physical-pos-management-client');
 const { parsePhysicalPosWebhookEvent } = require('./physical-pos/physical-pos-webhook');
 const physicalPosValues = require('./physical-pos/physical-pos-values');
+const {
+  SubscriptionsClient,
+  SubscriptionPlans,
+  SubscriptionCustomers,
+  SubscriptionCards,
+  SubscriptionInvoices,
+  SubscriptionPortal,
+  SubscriptionProducts,
+  SubscriptionFeatures,
+  SubscriptionAddons,
+  SubscriptionUsage,
+} = require('./subscriptions/subscriptions-client');
+const subscriptionValues = require('./subscriptions/subscriptions-values');
+const { KycClient } = require('./kyc/kyc-client');
+const kycValues = require('./kyc/kyc-values');
+const { IdentityClient } = require('./identity/identity-client');
+const identityValues = require('./identity/identity-values');
+const { MarketplaceClient } = require('./marketplace/marketplace-client');
+const marketplaceValues = require('./marketplace/marketplace-values');
 const fraudTaxonomy = require('./fraud/taxonomy');
 const { FraudEvents, FRAUD_EVENT_TYPES, FraudDecisionValue, FRAUD_DECISION_VALUES } = require('./fraud/fraud-events');
 const { ALLOWED_FIELDS: FRAUD_EVALUATE_FIELDS } = require('./fraud/evaluate-request');
@@ -64,6 +84,10 @@ class LunixiClient {
     this.insurance = new InsuranceClient(this.api);
     this.physicalPos = new PhysicalPosClient(this.api);
     this.physicalPosManagement = new PhysicalPosManagementClient(this.api);
+    this.subscriptions = new SubscriptionsClient(this.api);
+    this.kyc = new KycClient(this.api);
+    this.identity = new IdentityClient(this.api);
+    this.marketplace = new MarketplaceClient(this.api);
   }
 
   static generateKeyPair() {
@@ -98,6 +122,19 @@ module.exports = {
   PhysicalPosClient,
   PhysicalPosManagementClient,
   parsePhysicalPosWebhookEvent,
+  SubscriptionsClient,
+  SubscriptionPlans,
+  SubscriptionCustomers,
+  SubscriptionCards,
+  SubscriptionInvoices,
+  SubscriptionPortal,
+  SubscriptionProducts,
+  SubscriptionFeatures,
+  SubscriptionAddons,
+  SubscriptionUsage,
+  KycClient,
+  IdentityClient,
+  MarketplaceClient,
   FraudEvents,
   FRAUD_EVENT_TYPES,
   FraudDecisionValue,
@@ -126,6 +163,8 @@ module.exports = {
   MethodInputFieldType: paymentMethodValues.MethodInputFieldType,
   DIRECT_METHOD_PAYMENT_FIELDS: paymentMethodValues.DIRECT_METHOD_PAYMENT_FIELDS,
   PAYMENT_ACTION_CONFIRM_FIELDS: paymentMethodValues.PAYMENT_ACTION_CONFIRM_FIELDS,
+  METHOD_BLOCK_FIELDS: paymentMethodValues.METHOD_BLOCK_FIELDS,
+  SHOPPING_LOAN_MAX_BASKET_ITEMS: paymentMethodValues.SHOPPING_LOAN_MAX_BASKET_ITEMS,
   PROMISSORY_NOTE_MAX_SCHEDULE_ITEMS: promissoryNoteValues.PROMISSORY_NOTE_MAX_SCHEDULE_ITEMS,
   PromissoryNoteStatus: promissoryNoteValues.PromissoryNoteStatus,
   PromissoryNoteDocumentType: promissoryNoteValues.PromissoryNoteDocumentType,
@@ -133,6 +172,11 @@ module.exports = {
   PromissoryNoteCancelErrorCode: promissoryNoteValues.PromissoryNoteCancelErrorCode,
   PromissoryNoteDocumentLocale: promissoryNoteValues.PromissoryNoteDocumentLocale,
   PromissoryNoteEvents: promissoryNoteValues.PromissoryNoteEvents,
+  BANK_TRANSFER_OTHER_BANKS_CODE: bankTransferValues.BANK_TRANSFER_OTHER_BANKS_CODE,
+  BANK_TRANSFER_EXCEPTION_LIMIT_MAX: bankTransferValues.BANK_TRANSFER_EXCEPTION_LIMIT_MAX,
+  PaymentBankTransferExceptionKind: bankTransferValues.PaymentBankTransferExceptionKind,
+  PaymentBankTransferExceptionStatus: bankTransferValues.PaymentBankTransferExceptionStatus,
+  PaymentBankTransferEvents: bankTransferValues.PaymentBankTransferEvents,
   SplitBehavior: splitPaymentValues.SplitBehavior,
   SplitPaymentStatus: splitPaymentValues.SplitPaymentStatus,
   SPLIT_PAYMENT_IN_PROGRESS_STATUSES: splitPaymentValues.SPLIT_PAYMENT_IN_PROGRESS_STATUSES,
@@ -152,6 +196,7 @@ module.exports = {
   SplitCompletionOutcome: splitPaymentValues.SplitCompletionOutcome,
   SPLIT_PAYMENT_FIELDS: splitPaymentValues.SPLIT_PAYMENT_FIELDS,
   SPLIT_PAYMENT_LEG_FIELDS: splitPaymentValues.SPLIT_PAYMENT_LEG_FIELDS,
+  SPLIT_LEG_BLOCK_FIELDS: splitPaymentValues.SPLIT_LEG_BLOCK_FIELDS,
   SPLIT_MAX_LEGS: splitPaymentValues.SPLIT_MAX_LEGS,
   PaymentLinkUsage: paymentLinkValues.PaymentLinkUsage,
   PaymentLinkAmountMode: paymentLinkValues.PaymentLinkAmountMode,
@@ -229,6 +274,48 @@ module.exports = {
   PHYSICAL_POS_REQUEST_FIELDS: physicalPosValues.PHYSICAL_POS_REQUEST_FIELDS,
   PHYSICAL_POS_FILTERS: physicalPosValues.PHYSICAL_POS_FILTERS,
   PHYSICAL_POS_NOT_STARTED_CODES: physicalPosValues.PHYSICAL_POS_NOT_STARTED_CODES,
+  SubscriptionStatus: subscriptionValues.SubscriptionStatus,
+  SUBSCRIPTION_ACTIVE_STATES: subscriptionValues.SUBSCRIPTION_ACTIVE_STATES,
+  SUBSCRIPTION_TERMINAL_STATES: subscriptionValues.SUBSCRIPTION_TERMINAL_STATES,
+  SubscriptionInvoiceStatus: subscriptionValues.SubscriptionInvoiceStatus,
+  SubscriptionCollectionMethod: subscriptionValues.SubscriptionCollectionMethod,
+  SubscriptionBillingFrequency: subscriptionValues.SubscriptionBillingFrequency,
+  SubscriptionCardVerificationMode: subscriptionValues.SubscriptionCardVerificationMode,
+  SubscriptionPlanChangeBehavior: subscriptionValues.SubscriptionPlanChangeBehavior,
+  SubscriptionPortalSdkMode: subscriptionValues.SubscriptionPortalSdkMode,
+  SUBSCRIPTION_PORTAL_HOSTED_BASE: subscriptionValues.SUBSCRIPTION_PORTAL_HOSTED_BASE,
+  SubscriptionEvents: subscriptionValues.SubscriptionEvents,
+  SUBSCRIPTION_EVENT_TYPES: subscriptionValues.SUBSCRIPTION_EVENT_TYPES,
+  SUBSCRIPTION_BILLING_RULE_FIELDS: subscriptionValues.SUBSCRIPTION_BILLING_RULE_FIELDS,
+  SUBSCRIPTION_ROUTES: subscriptionValues.SUBSCRIPTION_ROUTES,
+  isSubscriptionActive: subscriptionValues.isSubscriptionActive,
+  isSubscriptionTerminal: subscriptionValues.isSubscriptionTerminal,
+  subscriptionPortalUrl: subscriptionValues.subscriptionPortalUrl,
+  KycSessionType: kycValues.KycSessionType,
+  KycSessionStatus: kycValues.KycSessionStatus,
+  KYC_SESSION_TERMINAL_STATES: kycValues.KYC_SESSION_TERMINAL_STATES,
+  KycEvidencePurpose: kycValues.KycEvidencePurpose,
+  KycAssuranceLevel: kycValues.KycAssuranceLevel,
+  KycAssuranceDomain: kycValues.KycAssuranceDomain,
+  KycEvents: kycValues.KycEvents,
+  KYC_EVENT_TYPES: kycValues.KYC_EVENT_TYPES,
+  KYC_SESSION_TTL_MAX_MINUTES: kycValues.KYC_SESSION_TTL_MAX_MINUTES,
+  KYC_ROUTES: kycValues.KYC_ROUTES,
+  isKycSessionTerminal: kycValues.isKycSessionTerminal,
+  kycAssuranceRank: kycValues.kycAssuranceRank,
+  kycAssuranceMeets: kycValues.kycAssuranceMeets,
+  IDENTITY_ANALYZE_FIELDS: identityValues.IDENTITY_ANALYZE_FIELDS,
+  IDENTITY_ROUTES: identityValues.IDENTITY_ROUTES,
+  isIdentityDeviceShared: identityValues.isIdentityDeviceShared,
+  identityLinkReasons: identityValues.identityLinkReasons,
+  MarketplaceDealerStatus: marketplaceValues.MarketplaceDealerStatus,
+  MarketplaceDealerType: marketplaceValues.MarketplaceDealerType,
+  MarketplaceMultiSellerPolicy: marketplaceValues.MarketplaceMultiSellerPolicy,
+  MARKETPLACE_DEALER_ONBOARDING_HOSTED_BASE: marketplaceValues.MARKETPLACE_DEALER_ONBOARDING_HOSTED_BASE,
+  MARKETPLACE_SELLER_FIELDS: marketplaceValues.MARKETPLACE_SELLER_FIELDS,
+  MARKETPLACE_CHARGE_REQUIRED_FIELDS: marketplaceValues.MARKETPLACE_CHARGE_REQUIRED_FIELDS,
+  MARKETPLACE_ROUTES: marketplaceValues.MARKETPLACE_ROUTES,
+  marketplaceOnboardingUrl: marketplaceValues.marketplaceOnboardingUrl,
   ...errors,
 };
 

@@ -22,7 +22,6 @@ const { minor, validateMoneyFields } = require('../money');
 const { ConfigurationError } = require('../errors');
 const {
   PaymentMethod,
-  METHOD_BLOCK_FIELDS,
   normalizePaymentMethod,
   blockNameOf,
   requireProviderCode,
@@ -280,8 +279,18 @@ const SplitCompletionOutcome = Object.freeze({
 
 /** Checkout Form error codes of payment options and the order lock (`error.code`). */
 const CheckoutFormErrorCode = Object.freeze({
-  /** 422 — the provider is turned off in your checkout form (the API still accepts it). */
+  /**
+   * 422 — the provider is turned off in your checkout form (the API still
+   * accepts it). For OPEN_BANKING / SHOPPING_LOAN also when the bank is turned
+   * off in the form or set to another provider (`details.bankCode`).
+   */
   PROVIDER_DISABLED_IN_FORM: 'payment.provider.disabled_in_form',
+  /**
+   * 422 — OPEN_BANKING / SHOPPING_LOAN: the chosen bank is not open in the
+   * agreement permissions of any eligible connection (API and form; details:
+   * `paymentMethod`, `bankCode`, `providerCode` when one was sent).
+   */
+  BANK_NOT_ENABLED: 'payment.method.bank_not_enabled',
   /** 409 — the buyer used the 3 method selections of the payment. */
   METHOD_SELECTION_ATTEMPTS_EXHAUSTED: 'payment.method.selection_attempts_exhausted',
   /** 409 — a split payment is running for the order; another method cannot start. */
@@ -291,6 +300,14 @@ const CheckoutFormErrorCode = Object.freeze({
 /** Body fields of `POST /payments/split` (gateway `SplitPaymentDto`). */
 const SPLIT_PAYMENT_FIELDS = Object.freeze(['totalAmount', 'currency', 'ownerRef', 'legs', 'orderId', 'ownerScope', 'callbackUrl']);
 
+/**
+ * Method blocks a non-card leg can carry (gateway `SplitPaymentLegDto`). Meal
+ * card, open banking and shopping loan cannot be split payment legs: open
+ * banking and shopping loan send the buyer to the provider's page and may wait
+ * for the bank, which the leg order does not carry.
+ */
+const SPLIT_LEG_BLOCK_FIELDS = Object.freeze(['mobileBilling', 'wallet', 'promissoryNote']);
+
 /** Fields of one leg (gateway `SplitPaymentLegDto`). */
 const SPLIT_PAYMENT_LEG_FIELDS = Object.freeze([
   'paymentMethod',
@@ -299,7 +316,7 @@ const SPLIT_PAYMENT_LEG_FIELDS = Object.freeze([
   'force3D',
   'installment',
   'installmentQuoteToken',
-  ...METHOD_BLOCK_FIELDS,
+  ...SPLIT_LEG_BLOCK_FIELDS,
 ]);
 
 /** Fields that belong to a card leg only. */
@@ -380,7 +397,7 @@ function requireSplitPaymentId(value) {
 
 function assertCardLeg(leg, path) {
   requireBoundedText(leg.cardToken, `${path}.cardToken`, SPLIT_CARD_TOKEN_MAX_LENGTH);
-  const block = METHOD_BLOCK_FIELDS.find((field) => given(leg[field]));
+  const block = SPLIT_LEG_BLOCK_FIELDS.find((field) => given(leg[field]));
   if (block) throw new ConfigurationError(`${path} is a card leg and cannot carry the '${block}' block.`);
   if (given(leg.force3D) && typeof leg.force3D !== 'boolean') {
     throw new ConfigurationError(`${path}.force3D must be a boolean; got ${JSON.stringify(leg.force3D)}.`);
@@ -402,15 +419,15 @@ function assertCardLeg(leg, path) {
 function assertMethodLeg(leg, path) {
   const method = normalizePaymentMethod(leg.paymentMethod);
   const blockName = blockNameOf(method);
-  if (!METHOD_BLOCK_FIELDS.includes(blockName)) {
-    throw new ConfigurationError(`${path}: paymentMethod ${method} cannot be a split payment leg; a non-card leg carries one of the blocks ${METHOD_BLOCK_FIELDS.join(', ')}.`);
+  if (!SPLIT_LEG_BLOCK_FIELDS.includes(blockName)) {
+    throw new ConfigurationError(`${path}: paymentMethod ${method} cannot be a split payment leg; a non-card leg carries one of the blocks ${SPLIT_LEG_BLOCK_FIELDS.join(', ')}.`);
   }
   const cardField = SPLIT_CARD_LEG_ONLY_FIELDS.find((field) => given(leg[field]));
   if (cardField) throw new ConfigurationError(`${path}: ${cardField} can only be sent with a card leg.`);
   if (given(leg.installment) && leg.installment !== 1) {
     throw new ConfigurationError(`${path}: installment can only be sent with a card leg.`);
   }
-  const otherBlock = METHOD_BLOCK_FIELDS.find((field) => field !== blockName && given(leg[field]));
+  const otherBlock = SPLIT_LEG_BLOCK_FIELDS.find((field) => field !== blockName && given(leg[field]));
   if (otherBlock) throw new ConfigurationError(`${path}: paymentMethod ${method} takes only the '${blockName}' block; '${otherBlock}' must not be sent.`);
   const block = leg[blockName];
   if (!isPlainObject(block)) throw new ConfigurationError(`${path}: paymentMethod ${method} requires the '${blockName}' block.`);
@@ -565,6 +582,7 @@ module.exports = {
   SplitCompletionOutcome,
   SPLIT_PAYMENT_FIELDS,
   SPLIT_PAYMENT_LEG_FIELDS,
+  SPLIT_LEG_BLOCK_FIELDS,
   SPLIT_REFUND_FIELDS,
   LIST_SPLIT_PAYMENTS_FILTERS,
   SPLIT_MIN_LEGS,

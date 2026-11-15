@@ -22,6 +22,7 @@ const {
   blockNameOf,
   requireProviderCode,
   requireMethodFields,
+  assertShoppingLoanBasket,
 } = require('./payment-method-values');
 const {
   requirePromissoryNoteSchedule,
@@ -159,12 +160,21 @@ class CreateIntentRequest {
  *
  * Choose the method with exactly one of:
  *   - `withMethodFields(method, providerCode, fields)` for a method other than
- *     card (Faturana Yansıt, wallets …). The fields are the provider's
- *     `inputFields` from `payments.listPaymentMethods()`; `providerCode` may be
- *     `null` when the method's `providerSelection` is `OPTIONAL` (on a
+ *     card (Faturana Yansıt, wallets, meal card, open banking, shopping loan …).
+ *     The fields are the provider's `inputFields` from
+ *     `payments.listPaymentMethods()`; `providerCode` may be `null` when the
+ *     method's `providerSelection` is `OPTIONAL` (on a
  *     `providerSelectionMode: PLATFORM` method the platform then picks it).
  *     Senetle Ödeme (`PROMISSORY_NOTE`) also needs the plan:
  *     `withPromissoryNoteSchedule(schedule)` or `withPromissoryNoteCount(count)`.
+ *     Open banking (`OPEN_BANKING`) and shopping loan (`SHOPPING_LOAN`) take the
+ *     buyer's bank as `{ bankCode }` (an option of the provider's `bankCode`
+ *     input field); the response carries a `REDIRECT` action. A shopping loan
+ *     also needs `withBasketItems()` (1 to 100 items).
+ *     Para Transferi (`BANK_TRANSFER`) takes no provider code (`null`) and the
+ *     buyer's bank as `{ bankCode }` (`'9999'` = other banks); the response
+ *     carries a `DISPLAY` action with the transfer instruction
+ *     (`action.bankTransfer`).
  *   - `withCard(card)` for a card: the only server-side card charge. Without
  *     `withForce3D()` it is charged without 3D Secure (the bank may still ask
  *     for it: the response then carries a `REDIRECT` action);
@@ -211,6 +221,9 @@ class DirectMethodPaymentRequest {
     }
     if (code === PaymentMethod.PROMISSORY_NOTE && block.noteCount !== undefined) {
       block.noteCount = requireNoteCount(block.noteCount);
+    }
+    if (code === PaymentMethod.BANK_TRANSFER && providerCode !== null && providerCode !== undefined) {
+      throw new ConfigurationError('paymentMethod BANK_TRANSFER takes no providerCode: pass null and the buyer\'s bank as { bankCode }.');
     }
     this.paymentMethod = code;
     this.block = providerCode === null || providerCode === undefined
@@ -316,6 +329,7 @@ class DirectMethodPaymentRequest {
     } else if (this.promissoryNotePlan) {
       throw new ConfigurationError('A promissory-note plan can only be sent with paymentMethod PROMISSORY_NOTE.');
     }
+    assertShoppingLoanBasket(this.paymentMethod, this.payload.basketItems);
     return compact({
       paymentMethod: this.paymentMethod,
       ...this.payload,

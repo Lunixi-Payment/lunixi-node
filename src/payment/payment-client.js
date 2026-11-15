@@ -19,6 +19,7 @@ const {
   listPaymentMethodsQuery,
   blockNameOf,
   requireMethodFields,
+  assertShoppingLoanBasket,
 } = require('./payment-method-values');
 const {
   assertPromissoryNotePlan,
@@ -26,6 +27,7 @@ const {
   requireSerialNumbers,
   requireDocumentLocale,
 } = require('./promissory-note-values');
+const { bankTransferExceptionsQuery, bankTransferExceptionPath } = require('./bank-transfer-values');
 const {
   SPLIT_PAYMENT_IN_PROGRESS_STATUSES,
   assertSplitPaymentPayload,
@@ -172,6 +174,41 @@ class PaymentClient {
   async listPaymentMethods(options = undefined) {
     const query = listPaymentMethodsQuery(options);
     return this.api.request('GET', `${BASE}/methods`, null, query ? { stepUp: true, query } : { stepUp: true });
+  }
+
+  /**
+   * Bank transfer exceptions (`GET /payments/bank-transfer/exceptions`, signed):
+   * late (`LATE`), short (`UNDERPAID`) and excess (`OVERPAID`) transfers of
+   * `BANK_TRANSFER` payments. Filters: `{ environment: 'TEST' | 'LIVE', status,
+   * limit (1–200) }`. The gateway envelope's `data` is `{ items: [{ id, paymentId, kind, status,
+   * environment, amountMinor, currency, expectedMinor, receivedMinor,
+   * counterpartyNameMasked, acceptedPaymentId, refundSource, decidedAt,
+   * refundedAt, createdAt }] }`; the sender name is masked.
+   */
+  async listBankTransferExceptions(filters = undefined) {
+    const query = bankTransferExceptionsQuery(filters);
+    return this.api.request('GET', `${BASE}/bank-transfer/exceptions`, null, query ? { stepUp: true, query } : { stepUp: true });
+  }
+
+  /**
+   * Accepts a bank transfer exception (`POST …/exceptions/{id}/accept`, signed;
+   * the key needs `payment:refund`). `LATE`: a new captured payment linked to the
+   * original is opened for the same order (its ID is `acceptedPaymentId`);
+   * `UNDERPAID`: the payment is captured with the amount received. `OVERPAID`
+   * cannot be accepted (409 `payment.bank_transfer.decision_not_supported`).
+   */
+  async acceptBankTransferException(exceptionId) {
+    return this.api.request('POST', bankTransferExceptionPath(BASE, exceptionId, 'accept'), null, { stepUp: true });
+  }
+
+  /**
+   * Reports that you refunded the money of a bank transfer exception to the
+   * sender from your own bank (`POST …/exceptions/{id}/refunded`, signed; the key
+   * needs `payment:refund`). Lunixi does not send the refund. For `UNDERPAID`
+   * the waiting payment closes as failed.
+   */
+  async markBankTransferExceptionRefunded(exceptionId) {
+    return this.api.request('POST', bankTransferExceptionPath(BASE, exceptionId, 'refunded'), null, { stepUp: true });
   }
 
   /**
@@ -442,6 +479,10 @@ function assertDirectMethodPaymentPayload(payload) {
     throw new ConfigurationError(`paymentMethod ${method} requires the '${ownBlock}' block.`);
   }
   if (method === PaymentMethod.PROMISSORY_NOTE) assertPromissoryNotePlan(payload.promissoryNote, payload.amount);
+  assertShoppingLoanBasket(method, payload.basketItems);
+  if (method === PaymentMethod.BANK_TRANSFER && Object.prototype.hasOwnProperty.call(payload.bankTransfer ?? {}, 'providerCode')) {
+    throw new ConfigurationError('paymentMethod BANK_TRANSFER takes no providerCode in the bankTransfer block.');
+  }
   if (Object.prototype.hasOwnProperty.call(payload, 'preauth')) requirePreauth(payload.preauth);
   if (Object.prototype.hasOwnProperty.call(payload, 'force3D') && typeof payload.force3D !== 'boolean') {
     throw new ConfigurationError(`force3D must be a boolean; got ${JSON.stringify(payload.force3D)}.`);

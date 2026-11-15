@@ -168,7 +168,7 @@ test('a request without a method cannot be serialized', () => {
 });
 
 test('a method the gateway has no block for yet is refused before sending', () => {
-  for (const method of [PaymentMethod.BNPL, PaymentMethod.QR_CODE, 'QR', PaymentMethod.BANK_TRANSFER]) {
+  for (const method of [PaymentMethod.BNPL, PaymentMethod.QR_CODE, 'QR']) {
     assert.throws(
       () => new DirectMethodPaymentRequest('5000', 'TRY', 'O').withMethodFields(method, null, {}),
       /cannot be paid through direct\/payment yet/,

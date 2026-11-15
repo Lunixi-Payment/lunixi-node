@@ -53,3 +53,56 @@ function validateOperationAmount(path, body) {
       && body && Object.prototype.hasOwnProperty.call(body, 'amount') && body.amount !== undefined) minor(body.amount);
 }
 module.exports.validateOperationAmount = validateOperationAmount;
+
+/** Gateway currencies (ISO 4217, uppercase). */
+function requireSupportedCurrency(value, field = 'currency') {
+  const currency = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  if (EXPONENTS[currency] === undefined) throw new ConfigurationError(`${field} must be a supported currency (${Object.keys(EXPONENTS).join(', ')}).`);
+  return currency;
+}
+module.exports.requireSupportedCurrency = requireSupportedCurrency;
+
+// Money members of the subscription and marketplace contracts (the members the PHP SDK checks on these routes).
+const WIRE_MONEY_FIELDS = new Set([
+  'amount', 'amountMinor', 'price', 'priceAmount', 'paidAmount', 'totalAmount', 'subtotalAmount', 'taxAmount', 'amountPaid',
+  'legAmount', 'chargeAmount', 'capturedAmount', 'refundedAmount', 'authorizedAmount', 'compensatedAmount',
+  'requestedAmount', 'refundableAmount', 'nonRefundableAmount', 'disputedAmount', 'legsAmount',
+  'minAmount', 'maxAmount', 'minAmountMinor', 'maxAmountMinor', 'unitPriceMinor', 'collectedAmountMinor',
+  'premiumAmount', 'collectedPremiumAmount', 'inForcePremiumAmount', 'cancelledPremiumAmount',
+  'refundedPremiumAmount', 'refundOpenPremiumAmount', 'insuranceValueAmount', 'priceSnapshotAmount',
+  'sourceAmountMinor', 'targetAmountMinor', 'taxAmountMinor', 'balanceMinor', 'balanceAfterMinor',
+  'availableMinor', 'blockedMinor', 'availableWithoutOverdraftMinor', 'overdraftAvailableMinor',
+  'sourceBalanceAfterMinor', 'targetBalanceAfterMinor', 'balance', 'availableBalance', 'blockedBalance',
+  'feeAmount', 'feeAmountMinor', 'fixedAmountMinor', 'minTransactionMinor', 'commissionAmountMinor', 'payoutAmountMinor',
+  'settlementAmountMinor', 'netAmountMinor', 'grossAmountMinor', 'fixedAmount', 'fixedFee', 'fixedFeeMinor', 'mtdVolumeMinor',
+  'orderAmountMinor', 'capturedAmountMinor', 'cumulativeCapturedMinor', 'remainingCapturableMinor',
+  'refundAmountMinor', 'cumulativeRefundedMinor', 'remainingRefundableMinor', 'netAmount', 'grossAmount',
+]);
+// Closed schema containers; metadata, custom fields and provider bodies are opaque.
+const WIRE_MONEY_CONTAINERS = new Set([
+  'data', 'items', 'legs', 'steps', 'pendingSteps', 'schedule', 'promissoryNote', 'notes',
+  'aggregate', 'refund', 'dispute', 'details', 'payment', 'basketItems', 'sellers', 'scenario',
+  'counters', 'balances', 'totals', 'orders', 'policies', 'options', 'quote', 'order', 'transfer',
+  'commission', 'commissionRule', 'fee', 'settlement', 'payout', 'context',
+]);
+
+/**
+ * Subscription and marketplace bodies, filters and answers: every listed money
+ * member is a canonical minor-unit string (signed only for balances). Checked
+ * the same way in both directions, without coercion.
+ */
+function validateWireMoney(value) {
+  if (Array.isArray(value)) { value.forEach(validateWireMoney); return; }
+  if (!value || typeof value !== 'object') return;
+  if (typeof value.toJSON === 'function') value = value.toJSON();
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === null || entry === undefined) continue;
+    if (WIRE_MONEY_FIELDS.has(key)) {
+      minor(entry, key, { positive: false, signed: /balance/i.test(key) || key === 'availableMinor' || key === 'availableWithoutOverdraftMinor' });
+    } else if (key === 'suggestedAmountsMinor') {
+      if (!Array.isArray(entry)) throw new ConfigurationError('suggestedAmountsMinor must be an array.');
+      entry.forEach((amount) => minor(amount, key));
+    } else if (WIRE_MONEY_CONTAINERS.has(key)) validateWireMoney(entry);
+  }
+}
+module.exports.validateWireMoney = validateWireMoney;

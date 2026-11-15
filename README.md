@@ -609,6 +609,135 @@ try {
   entries, analyst decisions and case assignment (permissions an API key does
   not carry), list-source syncs.
 
+## Subscriptions
+
+`client.subscriptions` covers `/api/v1/subscriptions/*`: subscriptions plus
+`plans`, `customers`, `cards`, `invoices`, `portal`, `products`, `features`,
+`addons` and `usage`. Calls carry the access token minted from your key; no
+per-request signature.
+
+```js
+const { SubscriptionCollectionMethod, isSubscriptionActive } = require('@lunixi/node-sdk');
+
+const customer = await client.subscriptions.customers.upsert({ externalId: 'user-42', email: 'ada@example.com' });
+const plan = await client.subscriptions.plans.create({
+  productId: 'prod_1', code: 'pro-monthly', name: 'Pro', price: '9900', currency: 'TRY',
+  billing: { frequency: 'MONTHLY', interval: 1 },
+  trialPeriodDays: 14,
+});
+// The card comes from the checkout SDK's token; a card number is never sent.
+const card = await client.subscriptions.cards.add({ customerId: customer.id, paymentMethodToken: 'pm_tok_1', isDefault: true });
+
+const subscription = await client.subscriptions.create(
+  { customerId: customer.id, planId: plan.id, paymentCardId: card.id, collectionMethod: SubscriptionCollectionMethod.AUTO_CHARGE },
+  'sub-user-42-pro', // Idempotency-Key, required: reuse it when retrying
+);
+if (isSubscriptionActive(subscription)) { /* TRIALING, ACTIVE or PAST_DUE */ }
+
+await client.subscriptions.changePlan(subscription.id, { newPlanId: 'plan_team', behavior: 'NEXT_PERIOD' }, 'chg-42-team');
+await client.subscriptions.cancel(subscription.id, { atPeriodEnd: true, reason: 'customer request' });
+```
+
+- **Idempotency:** `create()` requires an `Idempotency-Key` (second argument or
+  `request.idempotencyKey`, sent in the header and the body). `plans.create`,
+  `customers.upsert`, `cards.add`, `changePlan` and `invoices.retryCharge` accept one.
+- **Amounts** (`price`, `priceSnapshotAmount`, `totalAmount`, `amountMinor`…) are
+  minor-unit strings, checked in bodies, filters and answers (`"0"` is a free plan).
+- **Lists** of subscriptions, plans, customers, cards and invoices return
+  `{ items, nextPageToken, hasMore, pageSize, totalCount, raw }`; pass
+  `nextPageToken` back as `pageToken`. Catalog, feature, add-on and portal-link
+  lists return `{ items, nextCursor, hasMore, totalCount, raw }`.
+- **Customer portal:** `portal.createSdkSession(customerId, origin, { sdkMode })`
+  returns `portalToken`, `sessionProof`, `proofNonce` and `proofExpiresAt` for the
+  browser portal SDK (`origin` must be allow-listed). `portal.createPortalLink()`
+  returns a hosted link; `subscriptionPortalUrl(link)` is the URL the customer opens.
+- **Webhooks:** `SubscriptionEvents` (`subscription.*`, `invoice.*`, `card.*`),
+  verified with `WebhookVerifier` like payment events.
+- Bodies of the typed writes (`create`, `changePlan`, `plans.create`,
+  `customers.upsert`, `cards.add`) are checked against `SUBSCRIPTION_ROUTES`
+  before sending: an unknown field, a missing one or an unknown value is a
+  `ConfigurationError`.
+
+## KYC and identity
+
+`client.kyc` creates and reads KYC, KYB and evidence sessions
+(`/api/v1/kyc/*`); `client.identity` reads device and account-linking signals
+(`/api/v1/identity/*`). Both are bearer-only. The browser SDKs start with your
+publishable key; these clients are the server side.
+
+```js
+const { KycSessionType, KycAssuranceDomain, kycAssuranceMeets, isIdentityDeviceShared } = require('@lunixi/node-sdk');
+
+const { session } = await client.kyc.createSession({
+  subjectId: 'user-42',
+  sessionType: KycSessionType.KYC,
+  externalCustomerId: 'user-42', // echoed on every kyc.* webhook
+  jurisdiction: 'TR',
+}, 'kyc-user-42-1');
+// Hand session.sessionId to the browser SDK; the kyc.* webhook carries the result.
+
+const result = await client.kyc.getSession(session.sessionId);
+const achieved = result.session?.decision?.assuranceSnapshot?.achieved ?? {};
+if (kycAssuranceMeets(achieved[KycAssuranceDomain.IDENTITY], 'SUBSTANTIAL')) { /* identity gate passed */ }
+
+const links = await client.identity.accountLinks(traceIdFromBrowser);
+if (isIdentityDeviceShared(links)) { /* a second account on this device: review */ }
+```
+
+- `kyc.listSessions()` takes only `limit` and `cursor` (`pageSize` / `pageToken`
+  are read as the same); any other filter throws instead of silently returning
+  every session.
+- `person` / `company` are sent as `customer` with `customerType`; `metadata` is
+  sent as `evidenceContextJson`. `ttlMinutes` is 1 to 1440.
+- No personal data comes back: status, decision, risk level and the achieved
+  assurance per domain (`KycAssuranceDomain`). `kycAssuranceMeets(achieved, required)`
+  compares on the ladder `NONE` / `NOT_PERFORMED` < `LOW` < `SUBSTANTIAL` < `HIGH`.
+- `KycEvents` lists the `kyc.*`, `kyb.*`, `screening.*` and monitoring events. A
+  rescreen or a screening match on an approved session must revoke access.
+- Identity answers are signals (`riskFlags`, `reasonCodes`, probabilities,
+  `identitySnapshot`), not an allow / review / block verdict; that is the fraud
+  decision.
+
+## Marketplace (sub-dealers)
+
+`client.marketplace` runs split charges across sub-dealers and manages the
+sub-dealers, commissions, payouts and the audit log. Split charges
+(`/api/v1/payments/marketplace/*`) are signed per request; the other routes
+(`/api/v1/marketplace/*`) are bearer-only.
+
+```js
+const { CreateIntentRequest, MarketplaceMultiSellerPolicy, marketplaceOnboardingUrl } = require('@lunixi/node-sdk');
+
+const dealer = await client.marketplace.createDealer({ legalName: 'Kurgu Ltd.', taxId: '1234567890', externalRef: 'vendor-7' });
+const link = await client.marketplace.onboardingToken(dealer.id);
+// Send the dealer to marketplaceOnboardingUrl(link): KYC, IBAN and contract, then ACTIVE.
+
+const intent = await client.marketplace.createCheckoutIntent(
+  new CreateIntentRequest('100000', 'TRY', 'ORD-7').withBasketItems(basketItems),
+  [
+    { subDealerId: 'd_alice', amountMinor: '60000' },
+    { subDealerId: 'd_bob', amountMinor: '40000' },
+  ],
+  MarketplaceMultiSellerPolicy.ALL_OR_NOTHING,
+  'mp-ORD-7',
+);
+```
+
+- **Seller legs** are aggregate per sub-dealer (`{ subDealerId, amountMinor, scenario? }`,
+  positive minor-unit strings) and must add up to `amount`; the SDK checks the
+  total before sending. `createCheckoutIntent()` throws `ApiError` when the
+  answer carries no token or form (for example a seller that is not eligible
+  under `ALL_OR_NOTHING`). It uses the same route as `payments.createMarketplaceIntent()`.
+- **Direct split card charges** (`chargeMarketplaceCard2d` / `chargeMarketplaceCard3d`)
+  need the card, buyer, billing address and basket items; they are PCI DSS
+  SAQ-D scope. Card data is sent as given and never put in an error message.
+- Only `ACTIVE` dealers receive a split (`MarketplaceDealerStatus`). Dealer
+  lists, the payout ledger, transactions, commission rules and the audit log
+  return `{ items, nextCursor, hasMore, totalCount, raw }`.
+- `resolveCommission(subDealerId, { categoryCode, mtdVolumeMinor })` and
+  `previewCommissionRule(rule)` read the effective commission; payout amounts
+  (`amountMinor`) are minor-unit strings.
+
 ## Pre-authorization (preauth)
 
 `withPreauth(true)` holds the amount on the card instead of capturing it. The
@@ -691,7 +820,7 @@ Migrating from `chargeCard2d(new DirectPaymentRequest(amount, currency, orderId,
 then `directMethodPayment(request, idempotencyKey)`; for `chargeCard3d` add
 `.withForce3D(true)`. The other setters keep their names.
 
-## Payment methods (Faturana Yansıt, wallets, promissory notes, card)
+## Payment methods (Faturana Yansıt, wallets, open banking, shopping loan, promissory notes, card)
 
 `payments.directMethodPayment()` starts a payment with any payment method from
 your server (`POST /api/v1/payments/direct/payment`), card included (see
@@ -792,6 +921,59 @@ const request = new DirectMethodPaymentRequest('5000', 'TRY', 'ORD-1043')
 - A merchant server confirms with its signature. The SDK never sends the
   checkout token fields (`token`, `checkoutSessionProof`); those belong to the
   hosted form.
+
+### Open banking and shopping loan
+
+`OPEN_BANKING` (pay from the buyer's bank account) and `SHOPPING_LOAN` (a loan
+from the buyer's bank) take one field: `bankCode`, the 4-digit bank code the
+buyer chose. Offer the banks in the method's `banks` list from
+`listPaymentMethods()` (`{ bankCode, bankName, providerCode }`, sorted by
+name): only banks open in your connections' agreement permissions (panel →
+provider connection → Agreement Permissions) are listed. `providerCode` may be
+left out (`null`): the platform then picks a connected provider that offers the
+bank, even when several are connected. A code the provider does not support is
+refused with 400 `payment.method.block_invalid`; a bank not open in any
+connection with 422 `payment.method.bank_not_enabled`
+(`CheckoutFormErrorCode.BANK_NOT_ENABLED`, `details.bankCode`). The bank order
+and visibility in your form settings affect only the hosted Checkout Form, not
+this API.
+
+```js
+const [method] = (await lunixi.payments.listPaymentMethods({ paymentMethod: PaymentMethod.OPEN_BANKING })).data.methods;
+const banks = method.banks; // [{ bankCode: '0062', bankName: 'T. GARANTİ BANKASI A.Ş.', providerCode: 'COMPAY' }, …]
+
+const request = new DirectMethodPaymentRequest('5000', 'TRY', 'ORD-1044')
+  .withMethodFields(PaymentMethod.OPEN_BANKING, null, { bankCode: banks[0].bankCode /* the buyer's pick */ })
+  .withCallbackUrl('https://merchant.example/payment/callback');
+
+const started = await lunixi.payments.directMethodPayment(request, 'pay:ORD-1044');
+if (started.data.action?.type === PaymentActionType.REDIRECT) {
+  redirectBuyerTo(started.data.action.redirect.url); // the buyer approves at the bank and returns to callbackUrl
+}
+```
+
+A shopping loan is built the same way with `PaymentMethod.SHOPPING_LOAN` and
+also needs the basket: `withBasketItems()` with 1 to 100 items
+(`SHOPPING_LOAN_MAX_BASKET_ITEMS`), checked before sending. The bank sets the
+loan term from the items' `productCategory` (for example `MOBILE_PHONE`,
+`COMPUTER`), so send it on every item; a basket with a `GOLD` item is refused.
+
+- The response is HTTP 202 with a `REDIRECT` action. Send the buyer to
+  `action.redirect.url`; the buyer returns to `callbackUrl`. Decide the order
+  only from the webhook (`payment.captured` / `payment.failed`).
+- A shopping loan may wait for the bank's approval. You then receive
+  `payment.provider_pending`: the payment is not paid yet. Do not deliver the
+  order; the result follows as `payment.captured` or `payment.failed`.
+- Refunds: a shopping loan can be refunded in full or in part with
+  `payments.refund()`. An open-banking payment has no refund or void.
+- Neither method can be a split payment leg (`SPLIT_LEG_BLOCK_FIELDS`).
+
+Redirect wallets (`PaymentMethod.WALLET` with `providerCode` `COMPAY_PAYCELL_WALLET`,
+`COMPAY_FASTPAY` or `COMPAY_PASSO_WALLET`) take no fields:
+`withMethodFields(PaymentMethod.WALLET, 'COMPAY_FASTPAY')`. They answer with a
+`REDIRECT` action the same way and have no refund or void. A meal card
+(`MEAL_CARD`) is sent in the `mealCard` block:
+`withMethodFields(PaymentMethod.MEAL_CARD, 'METROPOL')`.
 
 ## Split payments
 

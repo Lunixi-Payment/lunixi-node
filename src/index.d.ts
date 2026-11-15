@@ -80,6 +80,14 @@ export class LunixiClient {
   readonly physicalPos: PhysicalPosClient;
   /** Physical POS stores, registers, terminals, devices, catalog and overview. */
   readonly physicalPosManagement: PhysicalPosManagementClient;
+  /** Subscriptions, plans, customers, saved cards, invoices and the customer portal (`/api/v1/subscriptions/*`). */
+  readonly subscriptions: SubscriptionsClient;
+  /** KYC / KYB / evidence sessions (`/api/v1/kyc/*`). */
+  readonly kyc: KycClient;
+  /** Device and account-linking signals (`/api/v1/identity/*`). */
+  readonly identity: IdentityClient;
+  /** Marketplace split charges, sub-dealers, commissions and payouts. */
+  readonly marketplace: MarketplaceClient;
   readonly tokens: TokenManager;
   readonly api: ApiClient;
   static generateKeyPair(): KeyPair;
@@ -577,6 +585,13 @@ export type MethodInputFieldTypeValue = (typeof MethodInputFieldType)[keyof type
 export const DIRECT_METHOD_PAYMENT_FIELDS: readonly string[];
 /** Body fields a merchant server sends to the confirm endpoint. */
 export const PAYMENT_ACTION_CONFIRM_FIELDS: readonly ['otp', 'consentAccepted', 'fields'];
+/**
+ * Method blocks of `POST /payments/direct/payment` besides `card`; the block
+ * name is the camelCase form of the method code (`OPEN_BANKING` → `openBanking`).
+ */
+export const METHOD_BLOCK_FIELDS: readonly ['mobileBilling', 'wallet', 'promissoryNote', 'mealCard', 'openBanking', 'shoppingLoan', 'bankTransfer'];
+/** Most basket items of a shopping-loan payment (`SHOPPING_LOAN`); the basket is required. */
+export const SHOPPING_LOAN_MAX_BASKET_ITEMS: 100;
 
 /** A scalar field value. */
 export type MethodFieldScalar = string | number | boolean;
@@ -597,6 +612,9 @@ export class DirectMethodPaymentRequest {
    * Pays with a method other than card. `fields` are the provider's `inputFields`
    * values; `providerCode` may be null when `providerSelection` is `OPTIONAL`
    * (with `providerSelectionMode: PLATFORM` the platform then picks the provider).
+   * Open banking and shopping loan: `{ bankCode }`, a 4-digit bank code from the
+   * provider's `bankCode` options; the response carries a `REDIRECT` action.
+   * A shopping loan also needs `withBasketItems()` (1 to 100 items).
    */
   withMethodFields(paymentMethod: Exclude<PaymentMethodCode, 'CARD'> | 'QR' | string, providerCode: string | null, fields?: MethodFields): this;
   /**
@@ -702,10 +720,27 @@ export interface PaymentMethodProvider {
   splitBehavior: SplitBehaviorValue | null;
 }
 
+/**
+ * A bank the buyer can pay with in a bank-selection method (`OPEN_BANKING`,
+ * `SHOPPING_LOAN`): a bank open in the agreement permissions of your connections.
+ */
+export interface PaymentMethodBank {
+  /** 4-digit BKM bank code; send it as the block's `bankCode`. */
+  bankCode: string;
+  /** Bank name to show the buyer. */
+  bankName: string;
+  /**
+   * The provider the platform picks for this bank when you send only
+   * `bankCode` (for information; you may send another provider that offers
+   * the bank as `providerCode`).
+   */
+  providerCode: string;
+}
+
 export interface PaymentMethodInfo {
   paymentMethod: PaymentMethodCode;
   category: string;
-  /** Name of the method block in the request body (`mobileBilling`, `wallet`, `card`). */
+  /** Name of the method block in the request body (`mobileBilling`, `wallet`, `openBanking`, `card` …). */
   blockName: string;
   /** Label from your form settings. */
   displayName: string | null;
@@ -726,6 +761,15 @@ export interface PaymentMethodInfo {
    * settings; a provider turned off only in the checkout form is still listed.
    */
   providers: PaymentMethodProvider[];
+  /**
+   * Only `OPEN_BANKING` and `SHOPPING_LOAN` (absent for other methods): the
+   * banks open in your connections' agreement permissions, sorted by name.
+   * Show them to the buyer and send the chosen `bankCode`; without
+   * `providerCode` the platform picks a connected provider that offers the
+   * bank. A bank not open anywhere is refused with 422
+   * `payment.method.bank_not_enabled`.
+   */
+  banks?: PaymentMethodBank[];
   /** Whether the method can be a split payment leg now (CARD: always). */
   splitEligible: boolean;
   /**
@@ -748,6 +792,29 @@ export interface PaymentAction {
   maskedBusinessName?: string;
   stepUpRequired?: true;
   redirect?: { url: string };
+  /** `DISPLAY`: QR payload and optional six-digit short code (meal card). */
+  display?: { qrCode: string; shortCode?: string };
+  /** `DISPLAY` of a `BANK_TRANSFER` payment: the transfer instruction to show the buyer. */
+  bankTransfer?: PaymentActionBankTransfer;
+}
+
+/** Transfer instruction of a `BANK_TRANSFER` payment (the merchant's own bank account). */
+export interface PaymentActionBankTransfer {
+  /** 4-digit BKM code of the merchant's bank the money is sent to. */
+  bankCode: string;
+  bankName: string;
+  /** Account holder name; the buyer enters it as the recipient name. */
+  holderName: string;
+  /** IBAN without spaces. */
+  iban: string;
+  /** Amount to send (minor units). */
+  amountMinor: string;
+  currency: string;
+  /** Code the buyer writes in the transfer description; it matches the transfer to the payment. */
+  paymentCode: string;
+  expiresAt: string;
+  /** `true`: the buyer chose "Other banks" (`9999`); the instruction is for EFT/FAST. */
+  otherBank: boolean;
 }
 
 /** A card saved by this payment (card, 3D Secure with `cardSave: true`). */
@@ -865,6 +932,55 @@ export const PromissoryNoteEvents: {
   readonly CANCELLED: 'payment.promissory_note.cancelled';
 };
 export type PromissoryNoteEventType = (typeof PromissoryNoteEvents)[keyof typeof PromissoryNoteEvents];
+
+/** "Other banks" option of a `BANK_TRANSFER` payment's `bankCode` field (EFT/FAST from a bank not listed). */
+export const BANK_TRANSFER_OTHER_BANKS_CODE: '9999';
+/** Most items `listBankTransferExceptions()` returns. */
+export const BANK_TRANSFER_EXCEPTION_LIMIT_MAX: 200;
+export const PaymentBankTransferExceptionKind: { readonly LATE: 'LATE'; readonly UNDERPAID: 'UNDERPAID'; readonly OVERPAID: 'OVERPAID' };
+export type PaymentBankTransferExceptionKindValue = (typeof PaymentBankTransferExceptionKind)[keyof typeof PaymentBankTransferExceptionKind];
+export const PaymentBankTransferExceptionStatus: {
+  readonly PENDING_DECISION: 'PENDING_DECISION';
+  readonly ACCEPTED: 'ACCEPTED';
+  readonly REFUND_PENDING: 'REFUND_PENDING';
+  readonly REFUNDED: 'REFUNDED';
+};
+export type PaymentBankTransferExceptionStatusValue = (typeof PaymentBankTransferExceptionStatus)[keyof typeof PaymentBankTransferExceptionStatus];
+/** Webhook events of a `BANK_TRANSFER` payment (`payment.*` envelope, payload `bankTransfer`). */
+export const PaymentBankTransferEvents: {
+  readonly PARTIALLY_RECEIVED: 'payment.bank_transfer.partially_received';
+  readonly UNDERPAID: 'payment.bank_transfer.underpaid';
+  readonly OVERPAID: 'payment.bank_transfer.overpaid';
+  readonly LATE_ARRIVAL: 'payment.bank_transfer.late_arrival';
+};
+export type PaymentBankTransferEventType = (typeof PaymentBankTransferEvents)[keyof typeof PaymentBankTransferEvents];
+
+/** A late, short or excess bank transfer (`GET /payments/bank-transfer/exceptions`). */
+export interface BankTransferException {
+  id: string;
+  paymentId: string;
+  kind: PaymentBankTransferExceptionKindValue | string;
+  status: PaymentBankTransferExceptionStatusValue | string;
+  environment: 'TEST' | 'LIVE' | string;
+  amountMinor: string;
+  currency: string;
+  expectedMinor: string;
+  receivedMinor: string;
+  counterpartyNameMasked: string | null;
+  /** The new linked payment opened when a late transfer was accepted. */
+  acceptedPaymentId: string | null;
+  refundSource: string | null;
+  decidedAt: string | null;
+  refundedAt: string | null;
+  createdAt: string | null;
+}
+
+export interface BankTransferExceptionFilters {
+  environment?: 'TEST' | 'LIVE';
+  status?: PaymentBankTransferExceptionStatusValue;
+  /** 1–200, default 50. */
+  limit?: number;
+}
 
 export interface PromissoryNote {
   serialNumber: string;
@@ -1063,6 +1179,7 @@ export type SplitPayErrorCodeValue = (typeof SplitPayErrorCode)[keyof typeof Spl
 /** Checkout Form codes of payment options and the order lock. */
 export const CheckoutFormErrorCode: {
   readonly PROVIDER_DISABLED_IN_FORM: 'payment.provider.disabled_in_form';
+  readonly BANK_NOT_ENABLED: 'payment.method.bank_not_enabled';
   readonly METHOD_SELECTION_ATTEMPTS_EXHAUSTED: 'payment.method.selection_attempts_exhausted';
   readonly ORDER_LOCKED: 'payment.checkout.order_locked';
 };
@@ -1150,6 +1267,8 @@ export interface SplitRefundAmountExceededDetails {
 export const SPLIT_PAYMENT_FIELDS: readonly string[];
 /** Fields of one leg of `POST /payments/split`. */
 export const SPLIT_PAYMENT_LEG_FIELDS: readonly string[];
+/** Method blocks a non-card split payment leg can carry (no meal card, open banking or shopping loan). */
+export const SPLIT_LEG_BLOCK_FIELDS: readonly ['mobileBilling', 'wallet', 'promissoryNote'];
 /** Most legs of a split payment. */
 export const SPLIT_MAX_LEGS: 5;
 
@@ -1455,6 +1574,12 @@ export class PaymentClient {
   listPaymentMethods(options?: ListPaymentMethodsOptions): Promise<PaymentMethodListResponse>;
   /** `GET /payments/methods`. */
   listPaymentMethods(): Promise<PaymentMethodListResponse>;
+  /** `GET /payments/bank-transfer/exceptions` (signed): late, short and excess bank transfers. */
+  listBankTransferExceptions(filters?: BankTransferExceptionFilters): Promise<GatewayResponse<{ items: BankTransferException[] }>>;
+  /** `POST /payments/bank-transfer/exceptions/{id}/accept` (signed, `payment:refund`). `OVERPAID` cannot be accepted. */
+  acceptBankTransferException(exceptionId: string): Promise<GatewayResponse<BankTransferException | null>>;
+  /** `POST /payments/bank-transfer/exceptions/{id}/refunded` (signed, `payment:refund`): you refunded the sender yourself. */
+  markBankTransferExceptionRefunded(exceptionId: string): Promise<GatewayResponse<BankTransferException | null>>;
   /** `GET /payments/{paymentId}/promissory-notes` (signed). 404 `payment.promissory_note.not_found` when the payment has no notes. */
   getPromissoryNotes(paymentId: string): Promise<PromissoryNotesResponse>;
   /**
@@ -5637,5 +5762,813 @@ export class PhysicalPosManagementClient {
   clearDeviceSettlementPolicy(deviceId: string, expectedRowVersion?: number | null): Promise<PhysicalPosSettlementPolicy>;
   getEffectiveSettlementPolicy(deviceId: string): Promise<PhysicalPosEffectiveSettlementPolicy>;
 }
+// ── Route tables (subscriptions, KYC, identity, marketplace) ────────────────
+
+/** One gateway route as the SDK sends it; checked before anything leaves the process. */
+export interface ProductRoute {
+  readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /** Path template; `:name` segments are filled from arguments. */
+  readonly path: string;
+  /** Sent with the per-request Ed25519 signature. */
+  readonly stepUp: boolean;
+  /** The `Idempotency-Key` header: required, accepted, or not taken. */
+  readonly idempotencyKey: 'required' | 'optional' | 'none';
+  readonly required?: readonly string[];
+  readonly optional?: readonly string[];
+  /** The body is an object the gateway validates (no SDK field list). */
+  readonly free?: boolean;
+  /** An empty body is sent as no body. */
+  readonly optionalBody?: boolean;
+  readonly query?: readonly string[];
+  /** Any scalar filter is passed on. */
+  readonly anyQuery?: boolean;
+}
+
+/** A list answer: `items` plus the opaque cursor to send back. */
+export interface ProductPage<T = JsonObject> {
+  items: T[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  /** Only when the gateway reports it. */
+  totalCount: number | null;
+  raw: unknown;
+}
+
+// ── Subscriptions ───────────────────────────────────────────────────────────
+
+export const SubscriptionStatus: {
+  readonly PENDING: 'PENDING';
+  readonly TRIALING: 'TRIALING';
+  readonly ACTIVE: 'ACTIVE';
+  readonly PAST_DUE: 'PAST_DUE';
+  readonly UNPAID: 'UNPAID';
+  readonly PAUSED: 'PAUSED';
+  readonly UPGRADED: 'UPGRADED';
+  readonly DOWNGRADED: 'DOWNGRADED';
+  readonly CANCELED: 'CANCELED';
+  readonly EXPIRED: 'EXPIRED';
+};
+export type SubscriptionStatusValue = (typeof SubscriptionStatus)[keyof typeof SubscriptionStatus];
+/** `TRIALING`, `ACTIVE`, `PAST_DUE`: the subscription may be billed. */
+export const SUBSCRIPTION_ACTIVE_STATES: readonly SubscriptionStatusValue[];
+/** `UPGRADED`, `DOWNGRADED`, `CANCELED`, `EXPIRED`. */
+export const SUBSCRIPTION_TERMINAL_STATES: readonly SubscriptionStatusValue[];
+
+export const SubscriptionInvoiceStatus: {
+  readonly DRAFT: 'DRAFT';
+  readonly OPEN: 'OPEN';
+  readonly PAID: 'PAID';
+  readonly UNCOLLECTIBLE: 'UNCOLLECTIBLE';
+  readonly VOID: 'VOID';
+};
+export type SubscriptionInvoiceStatusValue = (typeof SubscriptionInvoiceStatus)[keyof typeof SubscriptionInvoiceStatus];
+
+export const SubscriptionCollectionMethod: { readonly AUTO_CHARGE: 'AUTO_CHARGE'; readonly SEND_INVOICE: 'SEND_INVOICE'; readonly MANUAL: 'MANUAL' };
+export type SubscriptionCollectionMethodValue = (typeof SubscriptionCollectionMethod)[keyof typeof SubscriptionCollectionMethod];
+
+export const SubscriptionBillingFrequency: { readonly DAILY: 'DAILY'; readonly WEEKLY: 'WEEKLY'; readonly MONTHLY: 'MONTHLY'; readonly YEARLY: 'YEARLY' };
+export type SubscriptionBillingFrequencyValue = (typeof SubscriptionBillingFrequency)[keyof typeof SubscriptionBillingFrequency];
+
+export const SubscriptionCardVerificationMode: { readonly NONE: 'NONE'; readonly ON_ADD: 'ON_ADD'; readonly FIRST_CHARGE: 'FIRST_CHARGE' };
+export type SubscriptionCardVerificationModeValue = (typeof SubscriptionCardVerificationMode)[keyof typeof SubscriptionCardVerificationMode];
+
+export const SubscriptionPlanChangeBehavior: { readonly IMMEDIATE: 'IMMEDIATE'; readonly NEXT_PERIOD: 'NEXT_PERIOD' };
+export type SubscriptionPlanChangeBehaviorValue = (typeof SubscriptionPlanChangeBehavior)[keyof typeof SubscriptionPlanChangeBehavior];
+
+export const SubscriptionPortalSdkMode: { readonly FULL: 'FULL'; readonly HEADLESS: 'HEADLESS'; readonly HYBRID: 'HYBRID' };
+export type SubscriptionPortalSdkModeValue = (typeof SubscriptionPortalSdkMode)[keyof typeof SubscriptionPortalSdkMode];
+
+export const SUBSCRIPTION_PORTAL_HOSTED_BASE: 'https://portal.lunixi.com';
+
+export const SubscriptionEvents: {
+  readonly CREATED: 'subscription.created';
+  readonly ACTIVATED: 'subscription.activated';
+  readonly TRIAL_WILL_END: 'subscription.trial_will_end';
+  readonly PAUSED: 'subscription.paused';
+  readonly RESUMED: 'subscription.resumed';
+  readonly CANCEL_SCHEDULED: 'subscription.cancel_scheduled';
+  readonly CANCELED: 'subscription.canceled';
+  readonly UPGRADED: 'subscription.upgraded';
+  readonly DOWNGRADED: 'subscription.downgraded';
+  readonly PLAN_CHANGE_SCHEDULED: 'subscription.plan_change_scheduled';
+  readonly PENDING_CHANGE_APPLIED: 'subscription.pending_change_applied';
+  readonly PAYMENT_CARD_SWAPPED: 'subscription.payment_card_swapped';
+  readonly PAYMENT_METHOD_LOST: 'subscription.payment_method_lost';
+  readonly INVOICE_CREATED: 'invoice.created';
+  readonly INVOICE_PAID: 'invoice.paid';
+  readonly INVOICE_PAYMENT_FAILED: 'invoice.payment_failed';
+  readonly INVOICE_VOIDED: 'invoice.voided';
+  readonly CARD_ADDED: 'card.added';
+  readonly CARD_SET_DEFAULT: 'card.set_default';
+  readonly CARD_UPDATED: 'card.updated';
+  readonly CARD_DEACTIVATED: 'card.deactivated';
+  readonly CARD_EXPIRING_SOON: 'card.expiring_soon';
+  readonly CARD_EXPIRED: 'card.expired';
+};
+export type SubscriptionEventType = (typeof SubscriptionEvents)[keyof typeof SubscriptionEvents];
+export const SUBSCRIPTION_EVENT_TYPES: readonly SubscriptionEventType[];
+export const SUBSCRIPTION_BILLING_RULE_FIELDS: readonly ['frequency', 'interval', 'byMonthDay', 'byWeekDay', 'timezone', 'lastDayOfMonthFix', 'count'];
+
+export type SubscriptionOperation =
+  | 'create' | 'get' | 'list' | 'cancel' | 'pause' | 'resume' | 'changePlan' | 'auditLogs'
+  | 'plans.create' | 'plans.get' | 'plans.list' | 'plans.update' | 'plans.archive' | 'plans.translations' | 'plans.upsertTranslation'
+  | 'customers.upsert' | 'customers.get' | 'customers.getByExternalId' | 'customers.list' | 'customers.creditBalance' | 'customers.adjustCredit' | 'customers.archive'
+  | 'cards.add' | 'cards.get' | 'cards.list' | 'cards.setDefault' | 'cards.deactivate' | 'cards.verify' | 'cards.update'
+  | 'invoices.list' | 'invoices.get' | 'invoices.void' | 'invoices.retryCharge'
+  | 'portal.createSdkSession' | 'portal.createPortalLink' | 'portal.listLinks' | 'portal.getLink' | 'portal.updateLink' | 'portal.revokeLink'
+  | 'portal.linkActivity' | 'portal.sendInvite' | 'portal.getSettings' | 'portal.updateSettings'
+  | 'products.create' | 'products.list' | 'products.get' | 'products.update' | 'products.archive' | 'products.translations' | 'products.upsertTranslation'
+  | 'features.create' | 'features.list' | 'features.get' | 'features.update' | 'features.delete' | 'features.translations' | 'features.upsertTranslation'
+  | 'addons.create' | 'addons.list' | 'addons.update' | 'addons.deactivate'
+  | 'usage.record' | 'usage.checkEntitlement';
+/** Every subscription route: method, path, `Idempotency-Key` rule, body and query fields. */
+export const SUBSCRIPTION_ROUTES: Readonly<Record<SubscriptionOperation, ProductRoute>>;
+
+/** True while the subscription (or its status) may be billed. */
+export function isSubscriptionActive(subscription: Subscription | string | null | undefined): boolean;
+export function isSubscriptionTerminal(subscription: Subscription | string | null | undefined): boolean;
+/** `<base>/?token=<token>` of a hosted portal link. */
+export function subscriptionPortalUrl(link: SubscriptionPortalLink | string, base?: string): string;
+
+/** Subscription lists: send `nextPageToken` back as `pageToken`. */
+export interface SubscriptionPage<T = JsonObject> {
+  items: T[];
+  nextPageToken: string | null;
+  hasMore: boolean;
+  pageSize: number;
+  totalCount: number | null;
+  raw: unknown;
+}
+export interface SubscriptionCursorFilters {
+  pageSize?: number;
+  pageToken?: string;
+}
+
+export interface SubscriptionCreateRequest {
+  customerId: string;
+  planId: string;
+  /** Or pass it as the second argument; sent in the header and the body. */
+  idempotencyKey?: string;
+  paymentCardId?: string;
+  paymentMethodId?: string;
+  collectionMethod?: SubscriptionCollectionMethodValue;
+  priceUpdatePolicy?: string;
+  entitlementPolicy?: string;
+  billingTimezone?: string;
+  /** ISO-8601; the subscription is `PENDING` until then. */
+  startsAt?: string;
+  /** Charge on the next billing tick instead of the first occurrence. */
+  chargeOnCreate?: boolean;
+  billingCycleAnchorOverride?: string;
+  skipTrial?: boolean;
+  metadata?: JsonObject;
+}
+
+export interface Subscription extends JsonObject {
+  id: string;
+  referenceCode?: string;
+  merchantId?: string;
+  customerId: string;
+  planId: string;
+  planVersion?: number;
+  status: SubscriptionStatusValue | string;
+  /** Price snapshot in minor units. */
+  priceSnapshotAmount?: string;
+  priceSnapshotCurrency?: string;
+  collectionMethod?: SubscriptionCollectionMethodValue | string;
+  billingTimezone?: string;
+  currentPeriodStart?: string | null;
+  currentPeriodEnd?: string | null;
+  nextBillingAt?: string | null;
+  trialStart?: string | null;
+  trialEnd?: string | null;
+  pausedAt?: string | null;
+  canceledAt?: string | null;
+  cancelEffectiveAt?: string | null;
+  cancelAtPeriodEnd?: boolean;
+  dunningStep?: number;
+  pendingChangeType?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SubscriptionChangePlanRequest {
+  newPlanId: string;
+  behavior?: SubscriptionPlanChangeBehaviorValue;
+  reason?: string;
+  idempotencyKey?: string;
+}
+
+export interface SubscriptionBillingRule {
+  frequency: SubscriptionBillingFrequencyValue;
+  /** Default 1. */
+  interval?: number;
+  /** Days of month, 1–31. */
+  byMonthDay?: number[];
+  /** MO, TU, WE, TH, FR, SA, SU. */
+  byWeekDay?: string[];
+  timezone?: string;
+  lastDayOfMonthFix?: boolean;
+  /** Number of occurrences (0 = unlimited). */
+  count?: number;
+}
+
+export interface SubscriptionPlanCreateRequest {
+  productId: string;
+  code: string;
+  name: string;
+  /** Minor units (`"9900"`); `"0"` for a free plan. */
+  price: string;
+  currency: string;
+  billing: SubscriptionBillingRule;
+  description?: string;
+  trialPeriodDays?: number;
+  maxDunningAttempts?: number;
+  dunningScheduleDays?: number[];
+  gracePeriodDays?: number;
+  metadata?: JsonObject;
+}
+
+export interface SubscriptionPlan extends JsonObject {
+  id: string;
+  referenceCode?: string;
+  productId: string;
+  code: string;
+  name: string;
+  description?: string;
+  /** Minor units. */
+  price: string;
+  currency: string;
+  trialPeriodDays?: number;
+  billing?: SubscriptionBillingRule & JsonObject;
+  isActive?: boolean;
+  version?: number;
+}
+
+export interface SubscriptionCustomerUpsertRequest {
+  /** Your own customer key. */
+  externalId: string;
+  email?: string;
+  name?: string;
+  phone?: string;
+  locale?: string;
+  metadata?: JsonObject;
+}
+
+export interface SubscriptionCustomer extends JsonObject {
+  id: string;
+  externalId: string;
+  email?: string;
+  name?: string;
+  defaultPaymentCardId?: string | null;
+}
+
+/** A saved card from the checkout SDK's token; never a card number or security code. */
+export interface SubscriptionCardAddRequest {
+  customerId: string;
+  paymentMethodToken: string;
+  brand?: string;
+  last4?: string;
+  bin?: string;
+  expireMonth?: number;
+  expireYear?: number;
+  cardholderName?: string;
+  isDefault?: boolean;
+  nickname?: string;
+  verificationMode?: SubscriptionCardVerificationModeValue;
+  supportedCurrencies?: string[];
+}
+
+export interface SubscriptionCard extends JsonObject {
+  id: string;
+  customerId: string;
+  brand?: string;
+  last4?: string;
+  expireMonth?: number;
+  expireYear?: number;
+  isDefault?: boolean;
+  isActive?: boolean;
+  nickname?: string;
+}
+
+export interface SubscriptionInvoice extends JsonObject {
+  id: string;
+  referenceCode?: string;
+  invoiceNumber?: string;
+  subscriptionId: string;
+  status: SubscriptionInvoiceStatusValue | string;
+  currency: string;
+  /** Minor units. */
+  totalAmount?: string;
+  subtotalAmount?: string;
+  taxAmount?: string;
+  amountPaid?: string;
+  attemptCount?: number;
+  paymentIntentId?: string | null;
+  paymentErrorCode?: string;
+  invoicePdfUrl?: string | null;
+  billingPeriodStart?: string | null;
+  billingPeriodEnd?: string | null;
+}
+
+/** Hand `portalToken`, `sessionProof`, `proofNonce` and `proofExpiresAt` to the browser portal SDK. */
+export interface SubscriptionPortalSession extends JsonObject {
+  portalToken: string;
+  sessionProof: string;
+  proofNonce: string;
+  proofExpiresAt?: string | null;
+}
+
+export interface SubscriptionPortalLink extends JsonObject {
+  id: string;
+  /** Opens the hosted portal (`subscriptionPortalUrl(link)`). */
+  token: string;
+  customerId: string;
+  status?: string;
+  expiresAt?: string | null;
+}
+
+export class SubscriptionPlans {
+  constructor(api: ApiClient);
+  create(request: SubscriptionPlanCreateRequest, idempotencyKey?: string | null): Promise<SubscriptionPlan>;
+  get(planId: string): Promise<SubscriptionPlan>;
+  list(filters?: SubscriptionCursorFilters & { productId?: string; includeArchived?: boolean }): Promise<SubscriptionPage<SubscriptionPlan>>;
+  update(planId: string, changes: JsonObject): Promise<SubscriptionPlan>;
+  archive(planId: string): Promise<SubscriptionPlan>;
+  translations(planId: string): Promise<JsonObject>;
+  upsertTranslation(planId: string, locale: string, translation: JsonObject): Promise<JsonObject>;
+}
+
+export class SubscriptionCustomers {
+  constructor(api: ApiClient);
+  upsert(request: SubscriptionCustomerUpsertRequest, idempotencyKey?: string | null): Promise<SubscriptionCustomer>;
+  get(customerId: string): Promise<SubscriptionCustomer>;
+  getByExternalId(externalId: string): Promise<SubscriptionCustomer>;
+  list(filters?: SubscriptionCursorFilters & { search?: string; includeArchived?: boolean }): Promise<SubscriptionPage<SubscriptionCustomer>>;
+  creditBalance(customerId: string): Promise<JsonObject>;
+  /** `{ amountMinor, currency, reason, type, … }`; `amountMinor` is a minor-unit string. */
+  adjustCredit(customerId: string, adjustment: JsonObject): Promise<JsonObject>;
+  archive(customerId: string): Promise<SubscriptionCustomer>;
+}
+
+export class SubscriptionCards {
+  constructor(api: ApiClient);
+  add(request: SubscriptionCardAddRequest, idempotencyKey?: string | null): Promise<SubscriptionCard>;
+  get(cardId: string): Promise<SubscriptionCard>;
+  list(customerId: string, options?: SubscriptionCursorFilters & { includeInactive?: boolean }): Promise<SubscriptionPage<SubscriptionCard>>;
+  setDefault(cardId: string): Promise<SubscriptionCard>;
+  deactivate(cardId: string, reason?: string | null): Promise<SubscriptionCard>;
+  verify(cardId: string, options?: JsonObject): Promise<SubscriptionCard>;
+  update(cardId: string, changes: JsonObject): Promise<SubscriptionCard>;
+}
+
+export class SubscriptionInvoices {
+  constructor(api: ApiClient);
+  list(filters?: SubscriptionCursorFilters & { subscriptionId?: string; status?: SubscriptionInvoiceStatusValue | string }): Promise<SubscriptionPage<SubscriptionInvoice>>;
+  get(invoiceId: string): Promise<SubscriptionInvoice>;
+  void(invoiceId: string, reason?: string | null): Promise<SubscriptionInvoice>;
+  retryCharge(invoiceId: string, idempotencyKey?: string | null): Promise<SubscriptionInvoice>;
+}
+
+export class SubscriptionPortal {
+  constructor(api: ApiClient);
+  /** `origin` must be allow-listed for the portal. */
+  createSdkSession(customerId: string, origin: string, options?: { sdkMode?: SubscriptionPortalSdkModeValue; portalLinkId?: string }): Promise<SubscriptionPortalSession>;
+  createPortalLink(customerId: string, options?: JsonObject): Promise<SubscriptionPortalLink>;
+  listLinks(filters?: { customerId?: string; status?: string; limit?: number }): Promise<ProductPage<SubscriptionPortalLink>>;
+  getLink(linkId: string): Promise<SubscriptionPortalLink>;
+  updateLink(linkId: string, changes: JsonObject): Promise<SubscriptionPortalLink>;
+  revokeLink(linkId: string, reason?: string | null): Promise<JsonObject>;
+  linkActivity(linkId: string): Promise<JsonObject>;
+  sendInvite(invite: JsonObject): Promise<JsonObject>;
+  getSettings(): Promise<JsonObject>;
+  updateSettings(settings: JsonObject): Promise<JsonObject>;
+}
+
+export class SubscriptionProducts {
+  constructor(api: ApiClient);
+  create(product: JsonObject): Promise<JsonObject>;
+  list(filters?: { limit?: number; cursor?: string; active?: boolean }): Promise<ProductPage>;
+  get(productId: string): Promise<JsonObject>;
+  update(productId: string, changes: JsonObject): Promise<JsonObject>;
+  archive(productId: string): Promise<JsonObject>;
+  translations(productId: string): Promise<JsonObject>;
+  upsertTranslation(productId: string, locale: string, translation: JsonObject): Promise<JsonObject>;
+}
+
+export class SubscriptionFeatures {
+  constructor(api: ApiClient);
+  create(feature: JsonObject): Promise<JsonObject>;
+  list(filters?: Record<string, string | number | boolean>): Promise<ProductPage>;
+  get(featureId: string): Promise<JsonObject>;
+  update(featureId: string, changes: JsonObject): Promise<JsonObject>;
+  delete(featureId: string): Promise<JsonObject>;
+  translations(featureId: string): Promise<JsonObject>;
+  upsertTranslation(featureId: string, locale: string, translation: JsonObject): Promise<JsonObject>;
+}
+
+export class SubscriptionAddons {
+  constructor(api: ApiClient);
+  create(addon: JsonObject): Promise<JsonObject>;
+  list(filters?: Record<string, string | number | boolean>): Promise<ProductPage>;
+  update(addonId: string, changes: JsonObject): Promise<JsonObject>;
+  deactivate(addonId: string): Promise<JsonObject>;
+}
+
+export class SubscriptionUsage {
+  constructor(api: ApiClient);
+  record(usage: JsonObject): Promise<JsonObject>;
+  checkEntitlement(check: JsonObject): Promise<JsonObject>;
+}
+
+/** Subscriptions (`/api/v1/subscriptions/*`), bearer-only. */
+export class SubscriptionsClient {
+  constructor(api: ApiClient);
+  readonly plans: SubscriptionPlans;
+  readonly customers: SubscriptionCustomers;
+  readonly cards: SubscriptionCards;
+  readonly invoices: SubscriptionInvoices;
+  readonly portal: SubscriptionPortal;
+  readonly products: SubscriptionProducts;
+  readonly features: SubscriptionFeatures;
+  readonly addons: SubscriptionAddons;
+  readonly usage: SubscriptionUsage;
+  /** The `Idempotency-Key` is required: the argument or `request.idempotencyKey`. */
+  create(request: SubscriptionCreateRequest, idempotencyKey?: string | null): Promise<Subscription>;
+  get(subscriptionId: string): Promise<Subscription>;
+  list(filters?: SubscriptionCursorFilters & { customerId?: string; status?: SubscriptionStatusValue | string }): Promise<SubscriptionPage<Subscription>>;
+  cancel(subscriptionId: string, options?: { atPeriodEnd?: boolean; reason?: string }): Promise<Subscription>;
+  /** `resumeAt`: ISO-8601. */
+  pause(subscriptionId: string, resumeAt?: string | null): Promise<Subscription>;
+  resume(subscriptionId: string): Promise<Subscription>;
+  changePlan(subscriptionId: string, request: SubscriptionChangePlanRequest, idempotencyKey?: string | null): Promise<Subscription>;
+  auditLogs(subscriptionId: string, filters?: { limit?: number; pageToken?: string }): Promise<SubscriptionPage>;
+}
+
+// ── KYC / KYB / evidence ────────────────────────────────────────────────────
+
+export const KycSessionType: { readonly KYC: 'KYC'; readonly KYB: 'KYB'; readonly EVIDENCE: 'EVIDENCE' };
+export type KycSessionTypeValue = (typeof KycSessionType)[keyof typeof KycSessionType];
+
+export const KycSessionStatus: {
+  readonly CREATED: 'CREATED';
+  readonly INITIATED: 'INITIATED';
+  readonly DOCUMENT_SUBMITTED: 'DOCUMENT_SUBMITTED';
+  readonly PROCESSING: 'PROCESSING';
+  readonly AWAITING_PROVIDER_CALLBACK: 'AWAITING_PROVIDER_CALLBACK';
+  readonly AWAITING_ADDITIONAL_DOCUMENT: 'AWAITING_ADDITIONAL_DOCUMENT';
+  readonly AWAITING_USER_ACTION: 'AWAITING_USER_ACTION';
+  readonly UNDER_REVIEW: 'UNDER_REVIEW';
+  readonly PENDING_ADDITIONAL_INFO: 'PENDING_ADDITIONAL_INFO';
+  readonly RESCREEN_REQUIRED: 'RESCREEN_REQUIRED';
+  readonly REOPENED: 'REOPENED';
+  readonly APPROVED: 'APPROVED';
+  readonly REJECTED: 'REJECTED';
+  readonly MANUAL_REVIEW: 'MANUAL_REVIEW';
+  readonly EXPIRED: 'EXPIRED';
+  readonly ABANDONED: 'ABANDONED';
+  readonly CANCELLED: 'CANCELLED';
+};
+export type KycSessionStatusValue = (typeof KycSessionStatus)[keyof typeof KycSessionStatus];
+export const KYC_SESSION_TERMINAL_STATES: readonly KycSessionStatusValue[];
+
+export const KycEvidencePurpose: {
+  readonly IDENTITY_VERIFICATION: 'IDENTITY_VERIFICATION';
+  readonly BUSINESS_VERIFICATION: 'BUSINESS_VERIFICATION';
+  readonly PROOF_OF_FUNDS: 'PROOF_OF_FUNDS';
+  readonly PROOF_OF_ADDRESS: 'PROOF_OF_ADDRESS';
+  readonly SOURCE_OF_FUNDS: 'SOURCE_OF_FUNDS';
+  readonly SOURCE_OF_WEALTH: 'SOURCE_OF_WEALTH';
+  readonly TRANSACTION_EVIDENCE: 'TRANSACTION_EVIDENCE';
+  readonly CARD_OWNERSHIP: 'CARD_OWNERSHIP';
+  readonly PAYMENT_METHOD_OWNERSHIP: 'PAYMENT_METHOD_OWNERSHIP';
+  readonly PAYOUT_EVIDENCE: 'PAYOUT_EVIDENCE';
+  readonly MERCHANT_ONBOARDING: 'MERCHANT_ONBOARDING';
+};
+export type KycEvidencePurposeValue = (typeof KycEvidencePurpose)[keyof typeof KycEvidencePurpose];
+
+export const KycAssuranceLevel: { readonly NONE: 'NONE'; readonly NOT_PERFORMED: 'NOT_PERFORMED'; readonly LOW: 'LOW'; readonly SUBSTANTIAL: 'SUBSTANTIAL'; readonly HIGH: 'HIGH' };
+export type KycAssuranceLevelValue = (typeof KycAssuranceLevel)[keyof typeof KycAssuranceLevel];
+
+/** Keys of `session.decision.assuranceSnapshot.achieved`. */
+export const KycAssuranceDomain: {
+  readonly IDENTITY: 'identity_evidence_strength';
+  readonly DOCUMENT: 'document_authenticity_level';
+  readonly BIOMETRIC: 'possession_biometric_binding';
+  readonly AUTHORITATIVE: 'authoritative_source_level';
+  readonly ADDRESS: 'address_assurance';
+  readonly AML: 'aml_freshness';
+  readonly HUMAN_REVIEW: 'human_review_level';
+};
+export type KycAssuranceDomainValue = (typeof KycAssuranceDomain)[keyof typeof KycAssuranceDomain];
+
+export const KycEvents: {
+  readonly SESSION_CREATED: 'kyc.session.created';
+  readonly SESSION_INITIATED: 'kyc.session.initiated';
+  readonly SESSION_EXPIRED: 'kyc.session.expired';
+  readonly SESSION_ABANDONED: 'kyc.session.abandoned';
+  readonly SESSION_CANCELLED: 'kyc.session.cancelled';
+  readonly DOCUMENT_RECEIVED: 'kyc.document.received';
+  readonly DOCUMENT_REJECTED: 'kyc.document.rejected';
+  readonly LIVENESS_COMPLETED: 'kyc.liveness.completed';
+  readonly PROCESSING_STARTED: 'kyc.processing.started';
+  readonly MANUAL_REVIEW_REQUIRED: 'kyc.manual_review.required';
+  readonly APPROVED: 'kyc.approved';
+  readonly REJECTED: 'kyc.rejected';
+  readonly RESCREEN_REQUIRED: 'kyc.rescreen.required';
+  readonly KYB_SESSION_CREATED: 'kyb.session.created';
+  readonly KYB_COMPANY_VERIFIED: 'kyb.company.verified';
+  readonly KYB_COMPANY_NOT_FOUND: 'kyb.company.not_found';
+  readonly KYB_UBO_PENDING: 'kyb.ubo.pending';
+  readonly KYB_RELATED_KYC_REQUIRED: 'kyb.related_kyc.required';
+  readonly KYB_RELATED_KYC_COMPLETED: 'kyb.related_kyc.completed';
+  readonly KYB_MANUAL_REVIEW_REQUIRED: 'kyb.manual_review.required';
+  readonly KYB_APPROVED: 'kyb.approved';
+  readonly KYB_REJECTED: 'kyb.rejected';
+  readonly SCREENING_MATCH_DETECTED: 'screening.match.detected';
+  readonly SCREENING_FALSE_POSITIVE_CLEARED: 'screening.false_positive.cleared';
+  readonly MONITORING_ALERT_CREATED: 'ongoing_monitoring.alert.created';
+};
+export type KycEventType = (typeof KycEvents)[keyof typeof KycEvents];
+export const KYC_EVENT_TYPES: readonly KycEventType[];
+export const KYC_SESSION_TTL_MAX_MINUTES: 1440;
+
+export type KycOperation =
+  | 'createSession' | 'getSession' | 'listSessions' | 'setJurisdiction' | 'setPrimaryDocument' | 'uploadDocument'
+  | 'timeline' | 'submit' | 'manualReview' | 'evidenceRequest' | 'merchantPolicy' | 'updateMerchantPolicy'
+  | 'rotateWebhookSecret' | 'webhookOutbox' | 'retryWebhookEvent' | 'erasureRequests';
+export const KYC_ROUTES: Readonly<Record<KycOperation, ProductRoute>>;
+
+/** Case-insensitive. */
+export function isKycSessionTerminal(status: string | null | undefined): boolean;
+/** `HIGH` 3, `SUBSTANTIAL` 2, `LOW` 1, anything else 0. */
+export function kycAssuranceRank(level: string | null | undefined): number;
+/** True when `achieved` meets or exceeds `required`. */
+export function kycAssuranceMeets(achieved: string | null | undefined, required: string | null | undefined): boolean;
+
+export interface KycCreateSessionRequest {
+  /** Your subject id. */
+  subjectId: string;
+  sessionType: KycSessionTypeValue;
+  /** Your own customer id, echoed on every webhook. */
+  externalCustomerId?: string;
+  /** `provided`, `collect` or `anonymous`. */
+  customerMode?: string;
+  /** Sent as `customer` with `customerType: 'PERSON'` (firstName, lastName, email, dob, nationalId…). */
+  person?: JsonObject;
+  /** Sent as `customer` with `customerType: 'COMPANY'` (companyName, registrationNumber, registrationCountry). */
+  company?: JsonObject;
+  customer?: JsonObject;
+  jurisdiction?: string;
+  requiredDocumentTypes?: string[];
+  primaryDocumentType?: string;
+  evidencePurpose?: KycEvidencePurposeValue | string;
+  /** 1–1440. */
+  ttlMinutes?: number;
+  /** Sent as `evidenceContextJson`. */
+  metadata?: JsonObject;
+  evidenceContextJson?: string;
+  idempotencyKey?: string;
+}
+
+export interface KycSessionDecision extends JsonObject {
+  finalDisposition?: string;
+  machineDecision?: string;
+  riskLevel?: string;
+  explanationSummary?: string;
+  assuranceSnapshot?: { achieved?: Partial<Record<KycAssuranceDomainValue, KycAssuranceLevelValue | string>> & { meetsProfile?: boolean; limitations?: string[] } } & JsonObject;
+}
+
+/** `{ session, capturePolicy, verificationRequirements, … }`; no personal data. */
+export interface KycSessionResult extends JsonObject {
+  session?: {
+    sessionId: string;
+    status: KycSessionStatusValue | string;
+    sessionType: KycSessionTypeValue | string;
+    merchantId?: string;
+    externalCustomerId?: string;
+    jurisdiction?: string;
+    decision?: KycSessionDecision | null;
+    expiresAt?: string | null;
+  } & JsonObject;
+  capturePolicy?: JsonObject;
+}
+
+export interface KycUploadDocumentRequest {
+  documentType: string;
+  /** The image; never put in an error message. */
+  fileBase64: string;
+  mimeType: string;
+  /** `FRONT` or `BACK`. */
+  side?: string;
+  jurisdiction?: string;
+  metadataJson?: string;
+  idempotencyKey?: string;
+}
+
+/** KYC / KYB / evidence sessions (`/api/v1/kyc/*`), bearer-only. */
+export class KycClient {
+  constructor(api: ApiClient);
+  createSession(request: KycCreateSessionRequest, idempotencyKey?: string | null): Promise<KycSessionResult>;
+  getSession(sessionId: string): Promise<KycSessionResult>;
+  /** Only `limit` and `cursor` (`pageSize` / `pageToken` read as the same); anything else throws. */
+  listSessions(filters?: { limit?: number; cursor?: string; pageSize?: number; pageToken?: string }): Promise<ProductPage>;
+  setJurisdiction(sessionId: string, jurisdiction: string): Promise<KycSessionResult>;
+  /** `PASSPORT`, `NATIONAL_ID`, `DRIVERS_LICENSE` or `RESIDENCE_PERMIT`. */
+  setPrimaryDocument(sessionId: string, documentType: string): Promise<KycSessionResult>;
+  uploadDocument(sessionId: string, document: KycUploadDocumentRequest): Promise<KycSessionResult>;
+  timeline(sessionId: string): Promise<JsonObject>;
+  submit(sessionId: string): Promise<KycSessionResult>;
+  manualReview(sessionId: string, options?: { reasonCode?: string; reasonDetail?: string }): Promise<KycSessionResult>;
+  evidenceRequest(request: KycCreateSessionRequest, idempotencyKey?: string | null): Promise<KycSessionResult>;
+  merchantPolicy(): Promise<JsonObject>;
+  updateMerchantPolicy(policy: JsonObject): Promise<JsonObject>;
+  rotateWebhookSecret(): Promise<JsonObject>;
+  webhookOutbox(filters?: { limit?: number; status?: string }): Promise<ProductPage>;
+  retryWebhookEvent(eventId: string): Promise<JsonObject>;
+  erasureRequests(filters?: { limit?: number; status?: string }): Promise<ProductPage>;
+}
+
+// ── Identity signals ────────────────────────────────────────────────────────
+
+export const IDENTITY_ANALYZE_FIELDS: readonly string[];
+export type IdentityOperation =
+  | 'analyzeSync' | 'analyze' | 'accountLinks' | 'getSession' | 'relatedSessions' | 'timeline' | 'topSources' | 'listSessions';
+export const IDENTITY_ROUTES: Readonly<Record<IdentityOperation, ProductRoute>>;
+
+export interface IdentityAnalyzeRequest {
+  /** With `subjectId`. */
+  subjectType?: string;
+  subjectId?: string;
+  productContext?: string;
+  integrationMode?: string;
+  /** email, phoneNumber, fullName, … */
+  customer?: JsonObject;
+  /** deviceId / fingerprintId, ipAddress, userAgent, … */
+  device?: JsonObject;
+  session?: JsonObject;
+  /** origin, referrer, entryPoint. */
+  source?: JsonObject;
+  /** accountId, accountKey, counterpartyAccountId: links the result across accounts. */
+  account?: JsonObject;
+  metadata?: JsonObject;
+  paymentId?: string;
+}
+
+/** Signals, not a verdict. */
+export interface IdentityAnalysis extends JsonObject {
+  traceId: string;
+  /** `queued`, `processing`, `completed` or `failed`. */
+  analysisStatus?: string;
+  riskFlags?: string[];
+  reasonCodes?: string[];
+  sameActorProbability?: number;
+  sameDeviceProbability?: number;
+  confidenceScore?: number;
+  identitySnapshot?: { decisionGrade?: boolean } & JsonObject;
+}
+
+export interface IdentityAccountLinks extends JsonObject {
+  totalLinkedSessions?: number;
+  /** Other accounts on the device (hashed; the current one excluded). */
+  linkedAccounts?: string[];
+  linkedTrials?: string[];
+  sessions?: Array<{ linkReasons?: string[] } & JsonObject>;
+}
+
+/** True when at least `threshold` accounts (the current one counted) share the device. Default 2. */
+export function isIdentityDeviceShared(accountLinks: IdentityAccountLinks | null | undefined, threshold?: number): boolean;
+export function identityLinkReasons(accountLinks: IdentityAccountLinks | null | undefined): string[];
+
+/** Identity signals (`/api/v1/identity/*`), bearer-only. */
+export class IdentityClient {
+  constructor(api: ApiClient);
+  analyzeSync(request: IdentityAnalyzeRequest): Promise<IdentityAnalysis>;
+  analyze(request: IdentityAnalyzeRequest): Promise<IdentityAnalysis>;
+  accountLinks(traceId: string): Promise<IdentityAccountLinks>;
+  getSession(traceId: string): Promise<JsonObject>;
+  relatedSessions(traceId: string, limit?: number | null): Promise<JsonObject>;
+  timeline(traceId: string): Promise<JsonObject>;
+  topSources(filters?: { days?: number; limit?: number }): Promise<JsonObject>;
+  listSessions(filters?: { fingerprintId?: string; deviceId?: string; paymentId?: string; limit?: number }): Promise<ProductPage>;
+}
+
+// ── Marketplace (sub-dealers) ───────────────────────────────────────────────
+
+export const MarketplaceDealerStatus: {
+  readonly DRAFT: 'DRAFT';
+  readonly PENDING_KYC: 'PENDING_KYC';
+  readonly ACTIVE: 'ACTIVE';
+  readonly SUSPENDED: 'SUSPENDED';
+  readonly HOLD: 'HOLD';
+  readonly CLOSED: 'CLOSED';
+};
+export type MarketplaceDealerStatusValue = (typeof MarketplaceDealerStatus)[keyof typeof MarketplaceDealerStatus];
+export const MarketplaceDealerType: { readonly LEGAL_ENTITY: 'LEGAL_ENTITY'; readonly INDIVIDUAL: 'INDIVIDUAL' };
+export type MarketplaceDealerTypeValue = (typeof MarketplaceDealerType)[keyof typeof MarketplaceDealerType];
+export const MarketplaceMultiSellerPolicy: { readonly ALL_OR_NOTHING: 'ALL_OR_NOTHING'; readonly PARTIAL_ALLOWED: 'PARTIAL_ALLOWED' };
+export type MarketplaceMultiSellerPolicyValue = (typeof MarketplaceMultiSellerPolicy)[keyof typeof MarketplaceMultiSellerPolicy];
+export const MARKETPLACE_DEALER_ONBOARDING_HOSTED_BASE: 'https://altbayi.lunixi.com';
+export const MARKETPLACE_SELLER_FIELDS: readonly ['subDealerId', 'amountMinor', 'scenario'];
+export const MARKETPLACE_CHARGE_REQUIRED_FIELDS: readonly ['amount', 'currency', 'orderId', 'card', 'buyer', 'billingAddress', 'basketItems'];
+
+export type MarketplaceOperation =
+  | 'createCheckoutIntent' | 'chargeMarketplaceCard2d' | 'chargeMarketplaceCard3d'
+  | 'createDealer' | 'bulkCreateDealers' | 'listDealers' | 'getDealer' | 'updateDealerStatus' | 'onboardingToken'
+  | 'dealerApplication' | 'submitDealerApplication' | 'setDealerTerms' | 'signDealerContract' | 'activateDealer' | 'recordDealerKycResult'
+  | 'payoutLedger' | 'transactions' | 'commissionRules' | 'upsertCommissionRule' | 'previewCommissionRule' | 'resolveCommission'
+  | 'createPayout' | 'markPayoutPaid' | 'bulkMarkPayoutsPaid' | 'auditLog' | 'verifyAuditLog';
+export const MARKETPLACE_ROUTES: Readonly<Record<MarketplaceOperation, ProductRoute>>;
+
+/** The answer's `url`, else `<base>/m/<token>`. */
+export function marketplaceOnboardingUrl(link: { url?: string; token?: string } | null | undefined, base?: string): string;
+
+/** One seller leg: the aggregate amount of one sub-dealer. */
+export interface MarketplaceSellerLeg {
+  subDealerId: string;
+  /** Positive minor-unit string; the legs add up to `amount`. */
+  amountMinor: string;
+  /** Commission scenario override. */
+  scenario?: JsonObject;
+}
+
+/** A split card charge body (PCI DSS SAQ-D): the commercial context is required. */
+export interface MarketplaceCardChargeRequest {
+  /** Basket total, positive minor-unit string, without the installment fee. */
+  amount: string;
+  currency: string;
+  orderId: string;
+  card: CardDetails | JsonObject;
+  buyer: Buyer | JsonObject;
+  billingAddress: Address | JsonObject;
+  basketItems: Array<BasketItem | JsonObject>;
+  shippingAddress?: Address | JsonObject;
+  installment?: number;
+  installmentQuoteToken?: string;
+  callbackUrl?: string;
+  /** `true` holds the amount (`AUTHORIZED`); a boolean only. */
+  preauth?: boolean;
+  [field: string]: unknown;
+}
+
+export interface MarketplaceCreateDealerRequest {
+  legalName: string;
+  taxId?: string;
+  dealerType?: MarketplaceDealerTypeValue;
+  categoryCode?: string;
+  email?: string;
+  /** Your own reference for reconciliation. */
+  externalRef?: string;
+}
+
+export interface MarketplaceDealer extends JsonObject {
+  id: string;
+  legalName?: string;
+  status: MarketplaceDealerStatusValue | string;
+  onboardingStage?: string;
+  dealerType?: MarketplaceDealerTypeValue | string;
+  externalRef?: string;
+}
+
+export interface MarketplaceOnboardingLink extends JsonObject {
+  token: string;
+  url?: string;
+}
+
+/** Marketplace: split charges, sub-dealers, commissions, payouts, audit log. */
+export class MarketplaceClient {
+  constructor(api: ApiClient);
+  /** Signed; throws `ApiError` when the answer has neither a token nor a form. */
+  createCheckoutIntent(request: CreateIntentRequest | JsonObject, sellers: MarketplaceSellerLeg[], multiSellerPolicy?: MarketplaceMultiSellerPolicyValue, idempotencyKey?: string | null): Promise<CheckoutIntent | CheckoutIntentEnvelope>;
+  /** Raw body (sellers and policy included); `threeDS` picks `/3d` over `/2d`. Signed. */
+  chargeMarketplaceCard(payload: JsonObject, threeDS?: boolean, idempotencyKey?: string | null): Promise<JsonObject>;
+  chargeMarketplaceCard2d(request: MarketplaceCardChargeRequest, sellers: MarketplaceSellerLeg[], multiSellerPolicy?: MarketplaceMultiSellerPolicyValue, idempotencyKey?: string | null): Promise<JsonObject>;
+  chargeMarketplaceCard3d(request: MarketplaceCardChargeRequest, sellers: MarketplaceSellerLeg[], multiSellerPolicy?: MarketplaceMultiSellerPolicyValue, idempotencyKey?: string | null): Promise<JsonObject>;
+  createDealer(request: MarketplaceCreateDealerRequest): Promise<MarketplaceDealer>;
+  bulkCreateDealers(dealers: Array<MarketplaceCreateDealerRequest | JsonObject>): Promise<JsonObject>;
+  listDealers(filters?: { status?: MarketplaceDealerStatusValue | string; search?: string; limit?: number; offset?: number }): Promise<ProductPage<MarketplaceDealer>>;
+  getDealer(dealerId: string): Promise<MarketplaceDealer>;
+  updateDealerStatus(dealerId: string, status: MarketplaceDealerStatusValue): Promise<MarketplaceDealer>;
+  onboardingToken(dealerId: string): Promise<MarketplaceOnboardingLink>;
+  dealerApplication(dealerId: string): Promise<JsonObject>;
+  submitDealerApplication(dealerId: string, payload?: JsonObject): Promise<JsonObject>;
+  setDealerTerms(dealerId: string, payload: JsonObject): Promise<JsonObject>;
+  signDealerContract(dealerId: string, payload?: JsonObject): Promise<JsonObject>;
+  activateDealer(dealerId: string): Promise<JsonObject>;
+  recordDealerKycResult(dealerId: string, payload: JsonObject): Promise<JsonObject>;
+  payoutLedger(filters?: { status?: string; subDealerId?: string; days?: number; limit?: number }): Promise<ProductPage>;
+  transactions(filters?: { status?: string; subDealerId?: string; limit?: number }): Promise<ProductPage>;
+  commissionRules(filters?: { limit?: number }): Promise<ProductPage>;
+  upsertCommissionRule(rule: JsonObject): Promise<JsonObject>;
+  previewCommissionRule(rule: JsonObject): Promise<JsonObject>;
+  resolveCommission(subDealerId: string, options?: { categoryCode?: string; mtdVolumeMinor?: string }): Promise<JsonObject>;
+  /** `{ subDealerId, amountMinor, currency, reference?, … }`; `amountMinor` a positive minor-unit string. */
+  createPayout(payload: JsonObject): Promise<JsonObject>;
+  markPayoutPaid(payoutId: string, payload?: JsonObject): Promise<JsonObject>;
+  bulkMarkPayoutsPaid(payoutIds: string[], extra?: JsonObject): Promise<JsonObject>;
+  auditLog(filters?: { limit?: number; type?: string }): Promise<ProductPage>;
+  verifyAuditLog(): Promise<JsonObject>;
+}
+
 /** Convert exact decimal text to canonical minor units using the currency exponent. */
 export function decimalToMinor(value: string, currency: string): string;

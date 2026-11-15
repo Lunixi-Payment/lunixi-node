@@ -129,7 +129,22 @@ const DIRECT_METHOD_PAYMENT_FIELDS_WITHOUT_BLOCKS = [
  * without a block here cannot be paid yet; `payments.listPaymentMethods()` lists
  * only the methods that can.
  */
-const METHOD_BLOCK_FIELDS = Object.freeze(['mobileBilling', 'wallet', 'promissoryNote']);
+const METHOD_BLOCK_FIELDS = Object.freeze([
+  'mobileBilling',
+  'wallet',
+  'promissoryNote',
+  'mealCard',
+  'openBanking',
+  'shoppingLoan',
+  'bankTransfer',
+]);
+
+/**
+ * Most basket items a shopping-loan payment (`SHOPPING_LOAN`) can carry. The
+ * basket is required: the bank sets the loan term from the items' product
+ * categories (`basketItems[].productCategory`).
+ */
+const SHOPPING_LOAN_MAX_BASKET_ITEMS = 100;
 
 /** Body fields of `POST /payments/direct/payment` (gateway `DirectMethodPaymentDto`). */
 const DIRECT_METHOD_PAYMENT_FIELDS = Object.freeze([...DIRECT_METHOD_PAYMENT_FIELDS_WITHOUT_BLOCKS, ...METHOD_BLOCK_FIELDS]);
@@ -287,6 +302,20 @@ function requireFieldValue(value, path, allowList) {
   throw new ConfigurationError(`${path} must be a string (at most ${METHOD_FIELD_MAX_VALUE_LENGTH} characters), a number, a boolean, an object or a list of objects.`);
 }
 
+/**
+ * A shopping-loan payment needs the basket (1 to 100 items): the bank sets the
+ * loan term from it. Other methods are not checked here.
+ */
+function assertShoppingLoanBasket(paymentMethod, basketItems) {
+  if (paymentMethod !== PaymentMethod.SHOPPING_LOAN) return;
+  if (!Array.isArray(basketItems) || basketItems.length === 0) {
+    throw new ConfigurationError('paymentMethod SHOPPING_LOAN requires basketItems: the bank sets the loan term from the basket.');
+  }
+  if (basketItems.length > SHOPPING_LOAN_MAX_BASKET_ITEMS) {
+    throw new ConfigurationError(`paymentMethod SHOPPING_LOAN takes at most ${SHOPPING_LOAN_MAX_BASKET_ITEMS} basket items; got ${basketItems.length}.`);
+  }
+}
+
 module.exports = {
   PaymentMethod,
   PaymentActionType,
@@ -295,6 +324,7 @@ module.exports = {
   MethodInputFieldType,
   DIRECT_METHOD_PAYMENT_FIELDS,
   METHOD_BLOCK_FIELDS,
+  SHOPPING_LOAN_MAX_BASKET_ITEMS,
   CARD_ONLY_FIELDS,
   PAYMENT_ACTION_CONFIRM_FIELDS,
   normalizePaymentMethod,
@@ -302,5 +332,6 @@ module.exports = {
   blockNameOf,
   requireProviderCode,
   requireMethodFields,
+  assertShoppingLoanBasket,
   isPlainObject,
 };

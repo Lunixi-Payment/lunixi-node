@@ -7,9 +7,8 @@ const {
   blockNameOf,
   requireProviderCode,
   requireMethodFields,
-  METHOD_BLOCK_FIELDS,
 } = require('./payment-method-values');
-const { assertSplitPaymentPayload } = require('./split-payment-values');
+const { assertSplitPaymentPayload, SPLIT_LEG_BLOCK_FIELDS } = require('./split-payment-values');
 const { requireNoteCount } = require('./promissory-note-values');
 
 /**
@@ -72,8 +71,8 @@ class SplitPaymentRequest {
       throw new ConfigurationError('providerCode is required in a split payment leg (a provider with splitEligible: true from payments.listPaymentMethods()).');
     }
     const blockName = blockNameOf(code);
-    if (!METHOD_BLOCK_FIELDS.includes(blockName)) {
-      throw new ConfigurationError(`paymentMethod ${code} cannot be a split payment leg; a non-card leg carries one of the blocks ${METHOD_BLOCK_FIELDS.join(', ')}.`);
+    if (!SPLIT_LEG_BLOCK_FIELDS.includes(blockName)) {
+      throw new ConfigurationError(`paymentMethod ${code} cannot be a split payment leg; a non-card leg carries one of the blocks ${SPLIT_LEG_BLOCK_FIELDS.join(', ')}.`);
     }
     const block = { providerCode: requireProviderCode(providerCode), ...requireMethodFields(fields, blockName) };
     if (code === PaymentMethod.PROMISSORY_NOTE && block.noteCount !== undefined) {

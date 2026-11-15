@@ -342,6 +342,7 @@ test('value sets match the gateway', () => {
   for (const code of Object.values(SplitPayErrorCode)) assert.match(code, /^split_pay\.[a-z_]+\.[a-z_]+$/);
   assert.deepEqual(Object.values(CheckoutFormErrorCode), [
     'payment.provider.disabled_in_form',
+    'payment.method.bank_not_enabled',
     'payment.method.selection_attempts_exhausted',
     'payment.checkout.order_locked',
   ]);
