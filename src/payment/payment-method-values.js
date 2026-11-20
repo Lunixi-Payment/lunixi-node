@@ -93,6 +93,8 @@ const MethodInputFieldType = Object.freeze({
   CONSENT: 'CONSENT',
   /** 10-digit Turkish tax number (with checksum). */
   VKN: 'VKN',
+  /** Turkish IBAN; spaces and dashes are removed and the mod-97 check is applied by the server. */
+  IBAN: 'IBAN',
   /** Object `{ provinceCode, districtCode, neighborhoodCode, line }`; codes from `client.reference`. */
   ADDRESS: 'ADDRESS',
   /** List of objects, each with the field's `itemFields`; `minItems` / `maxItems` bound the count. */

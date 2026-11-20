@@ -15,6 +15,7 @@ const {
   DirectMethodPaymentRequest,
   ConfigurationError,
 } = require('../src');
+const { ADDRESS, completeOrder } = require('./fixtures/order-details');
 const crypto = require('node:crypto');
 
 function makeClient() {
@@ -71,7 +72,7 @@ test('checkout intent carries the basket item insurance fields as given', async 
     insuranceValueAmount: "100000",
     insuranceContext: { transportMode: 'TRAIN', departureAt: '2025-12-23T12:50:00+03:00', isPromotional: false },
   };
-  const request = new CreateIntentRequest('150000', 'try', 'order-1').withBasketItems([
+  const request = completeOrder(new CreateIntentRequest('150000', 'try', 'order-1')).withBasketItems([
     new BasketItem(insured),
     new BasketItem({ id: 'item-2', price: "50000", name: 'Seat reservation', category1: 'ticket', itemType: 'VIRTUAL' }),
   ]);
@@ -104,7 +105,7 @@ test('checkout intent carries the basket item insuranceData as given, one type o
     insuranceData,
   };
   const plain = { id: 'item-2', price: "50000", name: 'Seat reservation', category1: 'ticket', itemType: 'VIRTUAL', insuranceData: null };
-  const request = new CreateIntentRequest('150000', 'TRY', 'order-1').withBasketItems([new BasketItem(insured), new BasketItem(plain)]);
+  const request = completeOrder(new CreateIntentRequest('150000', 'TRY', 'order-1')).withBasketItems([new BasketItem(insured), new BasketItem(plain)]);
 
   await client.payments.createIntent(request, 'checkout:order-1');
 
@@ -140,7 +141,9 @@ test('checkout intent carries the basket item productCategory as given', async (
   const { client, calls } = makeClient();
   const phone = { id: 'item-1', price: "100000", name: 'Phone', category1: 'phone', itemType: 'PHYSICAL', productCategory: ProductCategory.MOBILE_PHONE };
   const plain = { id: 'item-2', price: "50000", name: 'Case', category1: 'accessory', itemType: 'PHYSICAL', productCategory: null };
-  const request = new CreateIntentRequest('150000', 'TRY', 'order-1').withBasketItems([new BasketItem(phone), new BasketItem(plain)]);
+  const request = completeOrder(new CreateIntentRequest('150000', 'TRY', 'order-1'))
+    .withShippingAddress(ADDRESS)
+    .withBasketItems([new BasketItem(phone), new BasketItem(plain)]);
 
   await client.payments.createIntent(request, 'checkout:order-1');
 
@@ -225,6 +228,7 @@ function cardRequest() {
       city: 'Istanbul',
       country: 'Turkey',
     }))
+    .withShippingAddress(new Address(ADDRESS))
     .withBasketItems([
       new BasketItem({
         id: 'SKU-001',

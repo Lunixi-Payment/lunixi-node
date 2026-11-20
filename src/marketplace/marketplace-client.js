@@ -1,6 +1,7 @@
 'use strict';
 
 const { ConfigurationError, ApiError } = require('../errors');
+const { assertOrderDetails } = require('../payment/order-details-values');
 const { minor, validateMoneyFields } = require('../money');
 const { toPlain, assertNoRemovedAmountFields, requirePreauth } = require('../payment/dto');
 const {
@@ -60,6 +61,7 @@ class MarketplaceClient {
    */
   async createCheckoutIntent(request, sellers, multiSellerPolicy = MarketplaceMultiSellerPolicy.ALL_OR_NOTHING, idempotencyKey = null) {
     const body = splitBody(plainObject(toPlain(request), 'createCheckoutIntent request'), sellers, multiSellerPolicy);
+    assertOrderDetails(body, 'A marketplace payment intent', { checkoutIntent: true });
     const response = await call(this.api, 'createCheckoutIntent', { body, idempotencyKey });
     const intent = mergeRoot(response);
     if (!text(intent.token) && !text(intent.checkoutFormContent)) {
@@ -244,9 +246,7 @@ function chargeBody(request, sellers, multiSellerPolicy) {
   const body = plainObject(toPlain(request), 'marketplace charge request');
   const missing = MARKETPLACE_CHARGE_REQUIRED_FIELDS.filter((field) => body[field] === undefined || body[field] === null || body[field] === '');
   if (missing.length > 0) throw new ConfigurationError(`A marketplace card charge requires ${missing.join(', ')}.`);
-  if (!Array.isArray(body.basketItems) || body.basketItems.length === 0) {
-    throw new ConfigurationError('A marketplace card charge requires at least one basket item.');
-  }
+  assertOrderDetails(body, 'A marketplace card charge');
   return splitBody(body, sellers, multiSellerPolicy);
 }
 

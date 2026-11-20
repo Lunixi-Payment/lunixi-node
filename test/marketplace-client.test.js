@@ -23,6 +23,7 @@ const {
   ConfigurationError,
   ApiError,
 } = require('../src');
+const { BUYER, ADDRESS, completeOrder } = require('./fixtures/order-details');
 
 const BASE_URL = 'https://gw.example.com';
 const TOKEN_PATH = '/api/v1/auth/token';
@@ -56,9 +57,11 @@ function chargeRequest(amount = '100000') {
     currency: 'TRY',
     orderId: 'ORD-MP-1',
     card: new CardDetails({ cardHolderName: 'Ada Yilmaz', cardNumber: '5400000000000004', expireMonth: '12', expireYear: '28', cvcNumber: '123' }),
-    buyer: new Buyer({ name: 'Ada', surname: 'Yilmaz' }),
-    billingAddress: new Address({ city: 'Istanbul' }),
-    basketItems: [new BasketItem({ id: 'SKU-1', price: amount, name: 'Demo', category1: 'Demo', itemType: BasketItem.TYPE_PHYSICAL })],
+    // The order objects are plain (toJSON()): the SDK checks their fields before sending.
+    buyer: new Buyer(BUYER).toJSON(),
+    billingAddress: new Address(ADDRESS).toJSON(),
+    shippingAddress: new Address(ADDRESS).toJSON(),
+    basketItems: [new BasketItem({ id: 'SKU-1', price: amount, name: 'Demo', category1: 'Demo', itemType: BasketItem.TYPE_PHYSICAL }).toJSON()],
   };
 }
 
@@ -74,7 +77,7 @@ test('client.marketplace is a MarketplaceClient; charges are signed, dealer rout
 
 test('createCheckoutIntent sends the split signed with the Idempotency-Key', async () => {
   const { marketplace, calls } = makeClient(() => jsonResponse(201, { success: true, paymentId: 'pi_1', token: 'tok_1', checkoutFormContent: '<script></script>' }));
-  const intent = await marketplace.createCheckoutIntent(new CreateIntentRequest('100000', 'TRY', 'WC-7'), legs(), MarketplaceMultiSellerPolicy.ALL_OR_NOTHING, 'idem-mp-1');
+  const intent = await marketplace.createCheckoutIntent(completeOrder(new CreateIntentRequest('100000', 'TRY', 'WC-7'), '100000'), legs(), MarketplaceMultiSellerPolicy.ALL_OR_NOTHING, 'idem-mp-1');
   assert.equal(intent.token, 'tok_1');
   const [call] = calls;
   assert.equal(call.url, `${BASE_URL}/api/v1/payments/marketplace/intents`);
@@ -89,7 +92,7 @@ test('createCheckoutIntent sends the split signed with the Idempotency-Key', asy
 
 test('createCheckoutIntent throws when the answer has no token', async () => {
   const { marketplace } = makeClient(() => jsonResponse(200, { success: false, code: 'marketplace.payment.seller_not_eligible', message: 'seller not eligible' }));
-  const error = await marketplace.createCheckoutIntent(new CreateIntentRequest('1000', 'TRY', 'o1'), [{ subDealerId: 'd_1', amountMinor: '1000' }]).catch((caught) => caught);
+  const error = await marketplace.createCheckoutIntent(completeOrder(new CreateIntentRequest('1000', 'TRY', 'o1'), '1000'), [{ subDealerId: 'd_1', amountMinor: '1000' }]).catch((caught) => caught);
   assert.ok(error instanceof ApiError);
   assert.equal(error.code, 'marketplace.payment.seller_not_eligible');
 });

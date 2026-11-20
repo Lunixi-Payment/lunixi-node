@@ -141,19 +141,31 @@ export interface CardDetailsFields {
   [key: string]: unknown;
 }
 
+/**
+ * The buyer. Required on every payment endpoint; the fields below are required
+ * there (`BUYER_REQUIRED_FIELDS`). Optional elsewhere (wallet top-up input).
+ */
 export interface BuyerFields {
   name?: string;
   surname?: string;
+  /** Turkish ID number or passport number. */
   identityNumber?: string;
+  /** ASCII email address. */
   email?: string;
   gsmNumber?: string;
   city?: string;
   country?: string;
   zipCode?: string;
+  /**
+   * IPv4/IPv6 address of the buyer's browser, not your server's. Optional on
+   * checkout intents (`createIntent()`, `createMarketplaceIntent()`): the
+   * Lunixi form takes it from the buyer's browser.
+   */
   ip?: string;
   [key: string]: unknown;
 }
 
+/** An address. On a payment every field is required (`ADDRESS_REQUIRED_FIELDS`). */
 export interface AddressFields {
   address?: string;
   zipCode?: string;
@@ -162,6 +174,34 @@ export interface AddressFields {
   country?: string;
   [key: string]: unknown;
 }
+
+/** Order objects every payment endpoint requires; a `PHYSICAL` basket item also requires `shippingAddress`. */
+export const ORDER_DETAILS_REQUIRED_FIELDS: readonly ['buyer', 'billingAddress', 'basketItems'];
+export const BUYER_REQUIRED_FIELDS: readonly ['name', 'surname', 'identityNumber', 'email', 'gsmNumber', 'city', 'country', 'zipCode', 'ip'];
+/** `buyer` fields a checkout intent may leave out: the Lunixi form takes the IP from the buyer's browser. */
+export const CHECKOUT_INTENT_BUYER_OPTIONAL_FIELDS: readonly ['ip'];
+export const ADDRESS_REQUIRED_FIELDS: readonly ['contactName', 'address', 'city', 'country', 'zipCode'];
+export const BASKET_ITEM_REQUIRED_FIELDS: readonly ['id', 'name', 'category1', 'itemType', 'price'];
+/** Gateway error codes of a missing / invalid order field (`details.field`, `details.reason`, `details.fields`). */
+export const OrderFieldErrorCode: {
+  readonly FIELD_REQUIRED: 'payment.order.field_required';
+  readonly FIELD_INVALID: 'payment.order.field_invalid';
+};
+export const OrderFieldReason: {
+  readonly REQUIRED: 'required';
+  readonly REQUIRED_WHEN_PHYSICAL: 'required_when_physical';
+  readonly INVALID_TYPE: 'invalid_type';
+  readonly INVALID_FORMAT: 'invalid_format';
+  readonly TOO_LONG: 'too_long';
+  readonly TOO_FEW_ITEMS: 'too_few_items';
+};
+/**
+ * Paths of the missing order fields of a payment body in the gateway's format
+ * (`buyer.email`, `shippingAddress` …); empty when complete. `{ basket: false }`
+ * checks the buyer and billing address only (card storage); `{ checkoutIntent: true }`
+ * does not require `CHECKOUT_INTENT_BUYER_OPTIONAL_FIELDS`.
+ */
+export function missingOrderDetails(body: JsonObject, options?: { basket?: boolean; checkoutIntent?: boolean }): string[];
 
 /** Item kind. Every endpoint that takes basket items accepts only these two (400 otherwise). */
 export type BasketItemType = 'PHYSICAL' | 'VIRTUAL';
@@ -511,9 +551,13 @@ export class CreateIntentRequest {
   withSettings(value: JsonObject): this;
   withPaymentChannel(value: string): this;
   withPaymentGroup(value: string): this;
+  /** Required. */
   withBuyer(value: Buyer | BuyerFields): this;
+  /** Required. */
   withBillingAddress(value: Address | AddressFields): this;
+  /** Required when a basket item is `PHYSICAL`. */
   withShippingAddress(value: Address | AddressFields): this;
+  /** Required, at least one item; `price` values add up to `amount`. */
   withBasketItems(value: Array<BasketItem | BasketItemFields>): this;
   withMetadata(value: JsonObject): this;
   toJSON(): JsonObject;
@@ -574,6 +618,8 @@ export const MethodInputFieldType: {
   readonly CONSENT: 'CONSENT';
   /** 10-digit Turkish tax number with checksum. */
   readonly VKN: 'VKN';
+  /** Turkish IBAN; spaces and dashes are removed and the mod-97 check is applied by the server. */
+  readonly IBAN: 'IBAN';
   /** `{ provinceCode, districtCode, neighborhoodCode, line }`; codes from `client.reference`. */
   readonly ADDRESS: 'ADDRESS';
   /** List of objects validated by `itemFields`; `minItems` / `maxItems` bound the count. */
@@ -650,9 +696,13 @@ export class DirectMethodPaymentRequest {
   withCustomerId(value: string): this;
   withPaymentChannel(value: string): this;
   withPaymentGroup(value: string): this;
+  /** Required. */
   withBuyer(value: Buyer | BuyerFields): this;
+  /** Required. */
   withBillingAddress(value: Address | AddressFields): this;
+  /** Required when a basket item is `PHYSICAL`. */
   withShippingAddress(value: Address | AddressFields): this;
+  /** Required, at least one item; `price` values add up to `amount`. */
   withBasketItems(value: Array<BasketItem | BasketItemFields>): this;
   withMetadata(value: JsonObject): this;
   toJSON(): JsonObject;
@@ -796,6 +846,21 @@ export interface PaymentAction {
   display?: { qrCode: string; shortCode?: string };
   /** `DISPLAY` of a `BANK_TRANSFER` payment: the transfer instruction to show the buyer. */
   bankTransfer?: PaymentActionBankTransfer;
+  /** `APP_APPROVAL` of Request to Pay (`OPEN_BANKING`): the bank that received the payment request. */
+  appApproval?: PaymentActionAppApproval;
+}
+
+/**
+ * Request to Pay: a payment request was sent to the buyer's bank; the buyer approves it in the banking
+ * app. Nothing is confirmed; follow the result with `payments.get()` or the webhook.
+ */
+export interface PaymentActionAppApproval {
+  /** 4-digit BKM code of the buyer's bank (derived from the IBAN). */
+  bankCode: string;
+  bankName: string;
+  /** Masked IBAN; the full IBAN is never returned. */
+  maskedIban: string;
+  expiresAt: string;
 }
 
 /** Transfer instruction of a `BANK_TRANSFER` payment (the merchant's own bank account). */
@@ -1042,9 +1107,12 @@ export class InstallmentOptionsRequest {
   toJSON(): JsonObject;
 }
 
+/** `POST /payments/cards`: verify and store a card without a payment. Buyer and billing address are required. */
 export class StoreCardRequest {
   constructor(card: CardDetails | CardDetailsFields, cardUserKey: string, callbackUrl: string);
   withCurrency(value: string): this;
+  withBuyer(value: Buyer | BuyerFields): this;
+  withBillingAddress(value: Address | AddressFields): this;
   toJSON(): JsonObject;
 }
 
@@ -1286,6 +1354,14 @@ export class SplitPaymentRequest {
   constructor(totalAmount: string, currency: string, ownerRef: string);
   withOrderId(value: string): this;
   withCallbackUrl(value: string): this;
+  /** Required. Every leg goes to the payment provider with this buyer. */
+  withBuyer(value: Buyer | BuyerFields): this;
+  /** Required. */
+  withBillingAddress(value: Address | AddressFields): this;
+  /** Required when a basket item is `PHYSICAL`. */
+  withShippingAddress(value: Address | AddressFields): this;
+  /** At least one item; `price` values add up to `totalAmount`. */
+  withBasketItems(value: Array<BasketItem | BasketItemFields>): this;
   /** A stored card of `ownerRef`. */
   addCardLeg(cardToken: string, amount: string, options?: SplitCardLegOptions): this;
   /**
@@ -1672,7 +1748,8 @@ export type PaymentLinkAttemptStateValue = (typeof PaymentLinkAttemptState)[keyo
 export const PaymentLinkEnvironment: { readonly TEST: 'TEST'; readonly LIVE: 'LIVE' };
 export type PaymentLinkEnvironmentValue = (typeof PaymentLinkEnvironment)[keyof typeof PaymentLinkEnvironment];
 
-export const BuyerFieldRequirement: { readonly HIDDEN: 'HIDDEN'; readonly OPTIONAL: 'OPTIONAL'; readonly REQUIRED: 'REQUIRED' };
+/** The link page always asks all five buyer fields: `REQUIRED` is the only value. */
+export const BuyerFieldRequirement: { readonly REQUIRED: 'REQUIRED' };
 export type BuyerFieldRequirementValue = (typeof BuyerFieldRequirement)[keyof typeof BuyerFieldRequirement];
 
 export const CustomFieldType: {
@@ -2623,6 +2700,11 @@ export interface WalletCardTopupRequest {
   savedConsumerToken?: string;
   savedPublicCardStorageToken?: string;
   returnUrl?: string;
+  /** Required: `name`, `surname`, `identityNumber`, `email`, `gsmNumber`, `ip` (the user's browser IP); `city`/`country`/`zipCode` default to the billing address. */
+  buyer: BuyerFields;
+  /** Required: `address`, `city`, `country`, `zipCode`; `contactName` defaults to the buyer's full name. */
+  billingAddress: AddressFields;
+  shippingAddress?: AddressFields;
 }
 export interface WalletTopupRefundRequest {
   reason: string;
@@ -6005,14 +6087,36 @@ export interface SubscriptionPlan extends JsonObject {
   version?: number;
 }
 
+export const SubscriptionCustomerErrorCode: {
+  readonly FIELD_REQUIRED: 'subscription.customer.field_required';
+  readonly FIELD_INVALID: 'subscription.customer.field_invalid';
+};
+
+/**
+ * `PUT /subscriptions/customers`. Renewals and collection attempts take the
+ * buyer from this record, so the identity, contact and billing address are
+ * required (400 `subscription.customer.field_required`).
+ */
 export interface SubscriptionCustomerUpsertRequest {
   /** Your own customer key. */
   externalId: string;
-  email?: string;
-  name?: string;
-  phone?: string;
-  locale?: string;
-  metadata?: JsonObject;
+  name: string;
+  surname: string;
+  email: string;
+  gsmNumber: string;
+  /** Turkish ID number or passport number. */
+  identityNumber: string;
+  billingAddress: string;
+  billingCity: string;
+  billingCountry: string;
+  billingZipCode: string;
+  /** Defaults to the customer's full name. */
+  billingContactName?: string;
+  shippingContactName?: string;
+  shippingAddress?: string;
+  shippingCity?: string;
+  shippingCountry?: string;
+  shippingZipCode?: string;
 }
 
 export interface SubscriptionCustomer extends JsonObject {

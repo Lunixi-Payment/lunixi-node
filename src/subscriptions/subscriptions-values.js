@@ -45,6 +45,12 @@ const SUBSCRIPTION_TERMINAL_STATES = freeze([
 ]);
 
 /** Invoice status: DRAFT → OPEN → PAID | UNCOLLECTIBLE | VOID. */
+/** Error codes of a missing / invalid subscription customer field (`details.field`, `details.reason`, `details.fields`). */
+const SubscriptionCustomerErrorCode = freeze({
+  FIELD_REQUIRED: 'subscription.customer.field_required',
+  FIELD_INVALID: 'subscription.customer.field_invalid',
+});
+
 const SubscriptionInvoiceStatus = freeze({
   DRAFT: 'DRAFT',
   OPEN: 'OPEN',
@@ -171,10 +177,17 @@ const SUBSCRIPTION_ROUTES = freeze({
   'plans.translations': route('GET', `${SUBS}/plans/:planId/translations`),
   'plans.upsertTranslation': route('PATCH', `${SUBS}/plans/:planId/translations/:locale`, { free: true }),
 
+  // Renewals and collection attempts take the buyer from this record, so the identity, contact and
+  // billing address are required (400 `subscription.customer.field_required`, paths in `details.fields`).
   'customers.upsert': route('PUT', `${SUBS}/customers`, {
     idempotencyKey: 'optional',
-    required: ['externalId'],
-    optional: ['email', 'name', 'phone', 'locale', 'metadata'],
+    required: [
+      'externalId', 'name', 'surname', 'email', 'gsmNumber', 'identityNumber',
+      'billingAddress', 'billingCity', 'billingCountry', 'billingZipCode',
+    ],
+    optional: [
+      'billingContactName', 'shippingContactName', 'shippingAddress', 'shippingCity', 'shippingCountry', 'shippingZipCode',
+    ],
   }),
   'customers.get': route('GET', `${SUBS}/customers/:customerId`),
   'customers.getByExternalId': route('GET', `${SUBS}/customers/by-external/:externalId`),
@@ -262,6 +275,7 @@ function statusOf(subscription) {
 
 module.exports = {
   SubscriptionStatus,
+  SubscriptionCustomerErrorCode,
   SUBSCRIPTION_ACTIVE_STATES,
   SUBSCRIPTION_TERMINAL_STATES,
   SubscriptionInvoiceStatus,

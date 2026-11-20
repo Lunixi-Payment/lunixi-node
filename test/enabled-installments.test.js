@@ -14,6 +14,7 @@ const {
   ConfigurationError,
 } = require('../src');
 const { requireEnabledInstallments } = require('../src/payment/dto');
+const { completeOrder } = require('./fixtures/order-details');
 
 function makeClient() {
   const keys = LunixiClient.generateKeyPair();
@@ -107,7 +108,7 @@ test('createIntent sends the sorted list to POST /payments/intents', async () =>
   const { client, calls } = makeClient();
 
   await client.payments.createIntent(
-    new CreateIntentRequest('10050', 'TRY', 'ORD-INS-6').withEnabledInstallments([3, 2, 1]),
+    completeOrder(new CreateIntentRequest('10050', 'TRY', 'ORD-INS-6'), '10050').withEnabledInstallments([3, 2, 1]),
     'idem-intent-installments',
   );
 
@@ -118,7 +119,7 @@ test('createIntent sends the sorted list to POST /payments/intents', async () =>
 
 test('raw createIntent body: a broken list is refused before any request', async () => {
   const { client, calls } = makeClient();
-  const payload = { ...new CreateIntentRequest('10050', 'TRY', 'ORD-INS-7').toJSON(), enabledInstallments: [] };
+  const payload = { ...completeOrder(new CreateIntentRequest('10050', 'TRY', 'ORD-INS-7'), '10050').toJSON(), enabledInstallments: [] };
 
   await assert.rejects(() => client.payments.createIntent(payload, 'idem-raw-installments'), ConfigurationError);
   assert.equal(gatewayCalls(calls).length, 0);
@@ -126,7 +127,7 @@ test('raw createIntent body: a broken list is refused before any request', async
 
 test('raw createIntent body: a valid list is sent sorted without changing the caller object', async () => {
   const { client, calls } = makeClient();
-  const payload = { ...new CreateIntentRequest('10050', 'TRY', 'ORD-INS-8').toJSON(), enabledInstallments: [6, 1] };
+  const payload = { ...completeOrder(new CreateIntentRequest('10050', 'TRY', 'ORD-INS-8'), '10050').toJSON(), enabledInstallments: [6, 1] };
 
   await client.payments.createIntent(payload, 'idem-raw-installments-ok');
 

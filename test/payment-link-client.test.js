@@ -341,7 +341,7 @@ test('every builder output key is a contract field (CreatePaymentLinkBody)', () 
     .withEventAt(null)
     .withButtonLabelKey('BUY')
     .withTermsAcceptanceRequired()
-    .withBuyerFields({ name: 'REQUIRED', email: 'REQUIRED', phone: 'OPTIONAL', address: 'HIDDEN', identityNumber: 'HIDDEN' })
+    .withBuyerFields({ name: 'REQUIRED', email: 'REQUIRED', phone: 'REQUIRED', address: 'REQUIRED', identityNumber: 'REQUIRED' })
     .withCustomFields([new PaymentLinkCustomField('color', 'Renk', 'SELECT').withOptions(['Mavi', 'Kırmızı']).withHelpText('h')])
     .withRecipient({ email: 'a@example.com' })
     .withPrefill({ name: 'Ayşe', country: 'TR' })
@@ -391,7 +391,10 @@ test('nested objects are checked against the keys the gateway DTO declares', () 
   const base = () => CreatePaymentLinkRequest.fixed('SINGLE_USE', '1000', 'TRY', 'x');
 
   assert.throws(() => base().withBuyerFields({ fax: 'REQUIRED' }), /Unknown buyerFields field\(s\): fax/);
-  assert.throws(() => base().withBuyerFields({ name: 'MANDATORY' }), /buyerFields\.name must be one of HIDDEN, OPTIONAL, REQUIRED/);
+  assert.throws(() => base().withBuyerFields({ name: 'MANDATORY' }), /buyerFields\.name must be one of REQUIRED/);
+  // The link page always asks every buyer field; the gateway answers HIDDEN / OPTIONAL with 400.
+  assert.throws(() => base().withBuyerFields({ phone: 'OPTIONAL' }), /buyerFields\.phone must be one of REQUIRED/);
+  assert.throws(() => base().withBuyerFields({ identityNumber: 'HIDDEN' }), /buyerFields\.identityNumber must be one of REQUIRED/);
   assert.throws(() => base().withRecipient({ tckn: '11111111111' }), /Unknown recipient field\(s\): tckn/);
   assert.throws(() => base().withRecipient({ email: 42 }), /recipient\.email must be a string/);
   assert.throws(() => base().withPrefill({ fullName: 'Ada' }), /Unknown prefill field\(s\): fullName/);
@@ -404,11 +407,11 @@ test('nested objects are checked against the keys the gateway DTO declares', () 
   assert.equal(cleared.buttonLabelKey, null);
 
   const full = base()
-    .withBuyerFields({ name: 'REQUIRED', identityNumber: 'HIDDEN' })
+    .withBuyerFields({ name: 'REQUIRED', identityNumber: 'REQUIRED' })
     .withRecipient({ name: 'Ada Yılmaz', email: 'ada@example.com', phone: '+905321112233' })
     .withPrefill({ surname: 'Yılmaz', country: 'TR', zipCode: '34000' })
     .toJSON();
-  assert.deepEqual(full.buyerFields, { name: 'REQUIRED', identityNumber: 'HIDDEN' });
+  assert.deepEqual(full.buyerFields, { name: 'REQUIRED', identityNumber: 'REQUIRED' });
   assert.deepEqual(full.recipient, { name: 'Ada Yılmaz', email: 'ada@example.com', phone: '+905321112233' });
   assert.deepEqual(full.prefill, { surname: 'Yılmaz', country: 'TR', zipCode: '34000' });
 });

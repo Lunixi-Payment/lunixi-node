@@ -5,7 +5,7 @@
 // void-authorized-payment.js (LUNIXI_PAYMENT_ID = the paymentId printed here).
 
 const { CreateIntentRequest } = require('../../src');
-const { sampleClient, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
+const { sampleClient, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleShippingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
 
 (async () => {
   const amount = "10050";
@@ -16,6 +16,7 @@ const { sampleClient, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleB
     .withPaymentChannel('WEB')
     .withBuyer(sampleBuyer())
     .withBillingAddress(sampleBillingAddress())
+    .withShippingAddress(sampleShippingAddress())
     .withBasketItems(sampleBasketItems(amount));
 
   print(await sampleClient().payments.createIntent(request, idempotencyKey('preauth-checkout')));

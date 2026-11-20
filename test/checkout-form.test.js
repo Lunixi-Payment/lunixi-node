@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const { CheckoutForm, validatePaymentPageUrl, ConfigurationError } = require('../src');
 const { PaymentClient } = require('../src/payment/payment-client');
 const { createNativeCheckout } = require('../samples/_common/native-checkout');
+const { withOrder } = require('./fixtures/order-details');
 
 const intent = () => ({ paymentId: 'pi-1', token: 'merchant-only-token',
   paymentPageUrl: 'https://pay.lunixi.com/payment/hosted-separate-origin-token' });
@@ -14,8 +15,8 @@ const intent = () => ({ paymentId: 'pi-1', token: 'merchant-only-token',
 test('actual create response keeps both capabilities, with hosted URL exact and no token fallback', async () => {
   const response = { success: true, data: intent() };
   const payments = new PaymentClient({ request: async () => response });
-  assert.equal(await payments.createIntent({ amount: "1990" }, 'persisted-stable-key'), response);
-  assert.equal(await payments.createMarketplaceIntent({ amount: "1990" }, 'persisted-stable-key'), response);
+  assert.equal(await payments.createIntent(withOrder({ amount: "1990" }), 'persisted-stable-key'), response);
+  assert.equal(await payments.createMarketplaceIntent(withOrder({ amount: "1990" }), 'persisted-stable-key'), response);
   const form = new CheckoutForm(response);
   assert.equal(form.token, response.data.token);
   assert.equal(form.hostedUrl(), response.data.paymentPageUrl);

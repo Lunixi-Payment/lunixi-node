@@ -1,7 +1,7 @@
 'use strict';
 
 const { CreateIntentRequest } = require('../../src');
-const { sampleClient, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
+const { sampleClient, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleShippingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
 
 (async () => {
   const amount = "10050";
@@ -12,6 +12,7 @@ const { sampleClient, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleB
     .withPaymentGroup('PRODUCT')
     .withBuyer(sampleBuyer())
     .withBillingAddress(sampleBillingAddress())
+    .withShippingAddress(sampleShippingAddress())
     .withBasketItems(sampleBasketItems(amount))
     // The form offers at most 3 installments for this order. For a product
     // sold in a single payment only (for example gold), use withEnabledInstallments([1]).

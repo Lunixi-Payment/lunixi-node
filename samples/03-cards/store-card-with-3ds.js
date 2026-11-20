@@ -1,7 +1,7 @@
 'use strict';
 
 const { CardDetails, StoreCardRequest } = require('../../src');
-const { sampleClient, env, idempotencyKey, print } = require('../_common/bootstrap');
+const { sampleClient, env, idempotencyKey, sampleBuyer, sampleBillingAddress, print } = require('../_common/bootstrap');
 
 (async () => {
   const request = new StoreCardRequest(
@@ -14,7 +14,10 @@ const { sampleClient, env, idempotencyKey, print } = require('../_common/bootstr
     }),
     env('LUNIXI_CARD_USER_KEY', 'cust_demo_001'),
     'https://merchant.example/cards/3ds/callback',
-  ).withCurrency('TRY');
+  )
+    .withCurrency('TRY')
+    .withBuyer(sampleBuyer())
+    .withBillingAddress(sampleBillingAddress());
 
   print(await sampleClient().payments.storeCard(request, idempotencyKey('store-card')));
 })();

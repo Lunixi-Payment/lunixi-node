@@ -11,7 +11,7 @@
 
 const fs = require('node:fs');
 const { DirectMethodPaymentRequest, PaymentMethod } = require('../../src');
-const { sampleClient, env, idempotencyKey, sampleBuyer, print } = require('../_common/bootstrap');
+const { sampleClient, env, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleShippingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
 
 function dueDate(monthsAhead) {
   const date = new Date();
@@ -52,7 +52,10 @@ function dueDate(monthsAhead) {
       { amount: "100000", dueDate: dueDate(1) },
       { amount: "200000", dueDate: dueDate(2) },
     ])
-    .withBuyer(sampleBuyer());
+    .withBuyer(sampleBuyer())
+    .withBillingAddress(sampleBillingAddress())
+    .withShippingAddress(sampleShippingAddress())
+    .withBasketItems(sampleBasketItems(amount));
 
   const payment = await client.payments.directMethodPayment(request, idempotencyKey('promissory-note'));
   print(payment);

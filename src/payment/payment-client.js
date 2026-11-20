@@ -28,6 +28,7 @@ const {
   requireDocumentLocale,
 } = require('./promissory-note-values');
 const { bankTransferExceptionsQuery, bankTransferExceptionPath } = require('./bank-transfer-values');
+const { assertOrderDetails } = require('./order-details-values');
 const {
   SPLIT_PAYMENT_IN_PROGRESS_STATUSES,
   assertSplitPaymentPayload,
@@ -48,12 +49,15 @@ class PaymentClient {
    * `POST /payments/intents`. `amount` is the only amount field (the basket
    * total in minor units); a raw body with `price` / `paidPrice` throws
    * `ConfigurationError` before sending. A raw `enabledInstallments` follows
-   * the rules of `CreateIntentRequest.withEnabledInstallments()`.
+   * the rules of `CreateIntentRequest.withEnabledInstallments()`. The buyer,
+   * billing address and basket are required (shipping address for a physical
+   * item); a body without them throws `ConfigurationError` before sending.
    */
   async createIntent(request, idempotencyKey = null) {
     const body = withSortedEnabledInstallments(toPlain(request));
     assertNoRemovedAmountFields(body);
     validateMoneyFields(body);
+    assertOrderDetails(body, 'A payment intent', { checkoutIntent: true });
     if (body.promissoryNote !== undefined && body.promissoryNote !== null) {
       assertIntentPromissoryNote(body.promissoryNote, body.amount);
     }
@@ -67,12 +71,14 @@ class PaymentClient {
    * `POST /payments/marketplace/intents`: the intent body plus `sellers[]`
    * (`{ subDealerId, amountMinor, scenario? }`, `amountMinor` a digit string) and
    * `multiSellerPolicy`. The sellers' `amountMinor` values must add up to
-   * `amount`; the gateway refuses any other total with 400.
+   * `amount`; the gateway refuses any other total with 400. The order details
+   * are required as on `createIntent()`.
    */
   async createMarketplaceIntent(request, idempotencyKey = null) {
     const body = toPlain(request);
     assertNoRemovedAmountFields(body);
     validateMoneyFields(body);
+    assertOrderDetails(body, 'A marketplace payment intent', { checkoutIntent: true });
     return this.api.request('POST', `${BASE}/marketplace/intents`, body, {
       stepUp: true,
       idempotencyKey,
@@ -280,8 +286,16 @@ class PaymentClient {
     return this.api.request('GET', '/api/v1/bin/card-taxonomy');
   }
 
+  /**
+   * Verifies and stores a card without a payment (`POST /payments/cards`): a
+   * 3D Secure authorization is taken and released. The buyer and billing
+   * address are required (no basket); later stored-card charges take the buyer
+   * from this first payment.
+   */
   storeCard(request, idempotencyKey = null) {
-    return this.api.request('POST', `${BASE}/cards`, toPlain(request), {
+    const body = toPlain(request);
+    assertOrderDetails(body, 'Storing a card', { basket: false });
+    return this.api.request('POST', `${BASE}/cards`, body, {
       stepUp: true,
       idempotencyKey: requireIdempotencyKey('store card', idempotencyKey),
     });
@@ -464,6 +478,7 @@ function assertDirectMethodPaymentPayload(payload) {
       throw new ConfigurationError(`Direct method payments require '${field}'. Use DirectMethodPaymentRequest to build the request.`);
     }
   }
+  assertOrderDetails(payload, 'A direct method payment');
   const method = normalizePaymentMethod(payload.paymentMethod);
   const ownBlock = blockNameOf(method);
   const given = (field) => payload[field] !== undefined && payload[field] !== null;

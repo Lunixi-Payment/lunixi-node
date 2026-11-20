@@ -13,6 +13,7 @@ const paymentMethodValues = require('./payment/payment-method-values');
 const bankTransferValues = require('./payment/bank-transfer-values');
 const promissoryNoteValues = require('./payment/promissory-note-values');
 const splitPaymentValues = require('./payment/split-payment-values');
+const orderDetailsValues = require('./payment/order-details-values');
 const { SplitPaymentRequest } = require('./payment/split-payment-request');
 const { ReferenceClient } = require('./reference/reference-client');
 const { InsuranceItemCategory, ProductCategory } = require('./payment/basket-item-values');
@@ -162,6 +163,14 @@ module.exports = {
   ProviderSelectionMode: paymentMethodValues.ProviderSelectionMode,
   MethodInputFieldType: paymentMethodValues.MethodInputFieldType,
   DIRECT_METHOD_PAYMENT_FIELDS: paymentMethodValues.DIRECT_METHOD_PAYMENT_FIELDS,
+  ORDER_DETAILS_REQUIRED_FIELDS: orderDetailsValues.ORDER_DETAILS_REQUIRED_FIELDS,
+  BUYER_REQUIRED_FIELDS: orderDetailsValues.BUYER_REQUIRED_FIELDS,
+  CHECKOUT_INTENT_BUYER_OPTIONAL_FIELDS: orderDetailsValues.CHECKOUT_INTENT_BUYER_OPTIONAL_FIELDS,
+  ADDRESS_REQUIRED_FIELDS: orderDetailsValues.ADDRESS_REQUIRED_FIELDS,
+  BASKET_ITEM_REQUIRED_FIELDS: orderDetailsValues.BASKET_ITEM_REQUIRED_FIELDS,
+  OrderFieldErrorCode: orderDetailsValues.OrderFieldErrorCode,
+  OrderFieldReason: orderDetailsValues.OrderFieldReason,
+  missingOrderDetails: orderDetailsValues.missingOrderDetails,
   PAYMENT_ACTION_CONFIRM_FIELDS: paymentMethodValues.PAYMENT_ACTION_CONFIRM_FIELDS,
   METHOD_BLOCK_FIELDS: paymentMethodValues.METHOD_BLOCK_FIELDS,
   SHOPPING_LOAN_MAX_BASKET_ITEMS: paymentMethodValues.SHOPPING_LOAN_MAX_BASKET_ITEMS,
@@ -275,6 +284,7 @@ module.exports = {
   PHYSICAL_POS_FILTERS: physicalPosValues.PHYSICAL_POS_FILTERS,
   PHYSICAL_POS_NOT_STARTED_CODES: physicalPosValues.PHYSICAL_POS_NOT_STARTED_CODES,
   SubscriptionStatus: subscriptionValues.SubscriptionStatus,
+  SubscriptionCustomerErrorCode: subscriptionValues.SubscriptionCustomerErrorCode,
   SUBSCRIPTION_ACTIVE_STATES: subscriptionValues.SUBSCRIPTION_ACTIVE_STATES,
   SUBSCRIPTION_TERMINAL_STATES: subscriptionValues.SUBSCRIPTION_TERMINAL_STATES,
   SubscriptionInvoiceStatus: subscriptionValues.SubscriptionInvoiceStatus,

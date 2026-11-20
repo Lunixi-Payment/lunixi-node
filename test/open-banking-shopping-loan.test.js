@@ -20,6 +20,7 @@ const {
   SPLIT_PAYMENT_LEG_FIELDS,
   ConfigurationError,
 } = require('../src');
+const { basketItem, orderDetails, withOrder, completeOrder } = require('./fixtures/order-details');
 
 const PAYMENT_ID = '3f1c2a9e-5b7d-4c1e-9a2b-6d8e0f1a2b3c';
 
@@ -138,7 +139,7 @@ test('a redirect wallet is a wallet block with its providerCode and no fields', 
 
 test('open banking is posted signed and keyed; the REDIRECT action carries the URL', async () => {
   const { client, calls } = makeClient(() => redirectAnswer('OPEN_BANKING', 'COMPAY'));
-  const request = new DirectMethodPaymentRequest('5000', 'TRY', 'ORD-OB-1')
+  const request = completeOrder(new DirectMethodPaymentRequest('5000', 'TRY', 'ORD-OB-1'), '5000')
     .withMethodFields(PaymentMethod.OPEN_BANKING, 'COMPAY', { bankCode: '0062' })
     .withCallbackUrl('https://merchant.example.com/payment/callback');
 
@@ -155,8 +156,9 @@ test('open banking is posted signed and keyed; the REDIRECT action carries the U
 
 test('raw bodies: one block per method, and a shopping loan needs its basket', async () => {
   const { client, calls } = makeClient(() => redirectAnswer('SHOPPING_LOAN', 'COMPAY'));
-  const base = { paymentMethod: 'OPEN_BANKING', amount: '5000', currency: 'TRY', orderId: 'O', openBanking: { providerCode: 'COMPAY', bankCode: '0062' } };
-  const loan = { paymentMethod: 'SHOPPING_LOAN', amount: '1000', currency: 'TRY', orderId: 'O', shoppingLoan: { providerCode: 'COMPAY', bankCode: '0062' } };
+  const base = withOrder({ paymentMethod: 'OPEN_BANKING', amount: '5000', currency: 'TRY', orderId: 'O', openBanking: { providerCode: 'COMPAY', bankCode: '0062' } });
+  // Buyer and billing address, no basket: a missing basket is refused for every method (order details).
+  const loan = { ...orderDetails(), paymentMethod: 'SHOPPING_LOAN', amount: '1000', currency: 'TRY', orderId: 'O', shoppingLoan: { providerCode: 'COMPAY', bankCode: '0062' } };
 
   const bad = [
     { ...base, openBanking: undefined },
@@ -165,8 +167,8 @@ test('raw bodies: one block per method, and a shopping loan needs its basket', a
     { ...base, installment: 1 },
     loan,
     { ...loan, basketItems: [] },
-    { ...loan, basketItems: Array.from({ length: 101 }, (_, i) => ({ id: `i${i}`, price: '10' })) },
-    { ...loan, shoppingLoan: undefined, openBanking: { bankCode: '0062' }, basketItems: [{ id: 'i1', price: '1000' }] },
+    { ...loan, amount: '1010', basketItems: Array.from({ length: 101 }, (_, i) => basketItem('10', 'VIRTUAL', `i${i}`)) },
+    { ...loan, shoppingLoan: undefined, openBanking: { bankCode: '0062' }, basketItems: [basketItem('1000', 'VIRTUAL', 'i1')] },
   ];
   for (const body of bad) {
     await assert.rejects(() => client.payments.directMethodPayment(body, 'k-1'), ConfigurationError, JSON.stringify(body));
@@ -174,7 +176,7 @@ test('raw bodies: one block per method, and a shopping loan needs its basket', a
   assert.equal(calls.length, 0);
 
   await client.payments.directMethodPayment(base, 'k-2');
-  await client.payments.directMethodPayment({ ...loan, basketItems: [{ id: 'i1', name: 'Telefon', category1: 'Elektronik', itemType: 'PHYSICAL', price: '1000' }] }, 'k-3');
+  await client.payments.directMethodPayment(withOrder({ ...loan, basketItems: [{ id: 'i1', name: 'Telefon', category1: 'Elektronik', itemType: 'PHYSICAL', price: '1000' }] }), 'k-3');
   assert.equal(calls.length, 2);
 });
 

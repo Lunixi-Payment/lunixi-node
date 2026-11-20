@@ -84,9 +84,14 @@ class BasketItem {
  * `payments.createMarketplaceIntent()`.
  *
  * `amount` is the only amount field: the basket total in minor units (canonical positive string,
- * at least 1), without any installment fee. With basket items, their `price`
- * values must add up to `amount`. The buyer picks the installment on the hosted
- * form; the system adds the installment fee to the charged amount.
+ * at least 1), without any installment fee; the basket items' `price` values
+ * must add up to `amount`. The buyer picks the installment on the hosted form;
+ * the system adds the installment fee to the charged amount.
+ *
+ * Required order details: `withBuyer()`, `withBillingAddress()` and
+ * `withBasketItems()` (at least one item); `withShippingAddress()` when an item
+ * is `PHYSICAL`. `payments.createIntent()` throws `ConfigurationError` naming
+ * the missing fields before sending.
  */
 class CreateIntentRequest {
   constructor(amount, currency, orderId) {
@@ -182,8 +187,9 @@ class CreateIntentRequest {
  *     `REDIRECT` action. A stored card is charged with `cardUserKey` +
  *     `cardToken` in `CardDetails`.
  *
- * Order fields: buyer, billingAddress, shippingAddress, basketItems,
- * paymentChannel, paymentGroup, description, customerId, metadata. `amount` is the
+ * Order fields: buyer, billingAddress and basketItems are required
+ * (shippingAddress for a `PHYSICAL` item); paymentChannel, paymentGroup,
+ * description, customerId, metadata are optional. `amount` is the
  * only amount field: the basket total in minor units (canonical positive string, at least 1),
  * without any installment fee; basket item `price` values must add up to it.
  */
@@ -362,12 +368,20 @@ class InstallmentOptionsRequest {
   }
 }
 
+/**
+ * Body of `POST /api/v1/payments/cards` (`payments.storeCard()`): verifies a
+ * card with 3D Secure and stores it without a payment. The buyer and billing
+ * address are required (no basket); the card's later charges take the buyer
+ * from this first payment.
+ */
 class StoreCardRequest {
   constructor(card, cardUserKey, callbackUrl) {
     this.payload = { card: toPlain(card), cardUserKey, callbackUrl };
   }
 
   withCurrency(value) { this.payload.currency = normalizeCurrency(value); return this; }
+  withBuyer(value) { this.payload.buyer = toPlain(value); return this; }
+  withBillingAddress(value) { this.payload.billingAddress = toPlain(value); return this; }
 
   toJSON() {
     validateMoneyFields(this.payload);

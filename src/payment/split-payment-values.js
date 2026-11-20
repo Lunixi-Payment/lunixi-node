@@ -1,6 +1,7 @@
 'use strict';
 
 const { minor, validateMoneyFields } = require('../money');
+const { assertOrderDetails } = require('./order-details-values');
 
 /**
  * Split payments (SplitPay): one payment funded by several legs. A leg is a
@@ -297,8 +298,11 @@ const CheckoutFormErrorCode = Object.freeze({
   ORDER_LOCKED: 'payment.checkout.order_locked',
 });
 
-/** Body fields of `POST /payments/split` (gateway `SplitPaymentDto`). */
-const SPLIT_PAYMENT_FIELDS = Object.freeze(['totalAmount', 'currency', 'ownerRef', 'legs', 'orderId', 'ownerScope', 'callbackUrl']);
+/** Body fields of `POST /payments/split` (gateway `SplitPaymentDto`). The order details are required (`order-details-values.js`). */
+const SPLIT_PAYMENT_FIELDS = Object.freeze([
+  'totalAmount', 'currency', 'ownerRef', 'legs', 'orderId', 'ownerScope', 'callbackUrl',
+  'buyer', 'billingAddress', 'shippingAddress', 'basketItems',
+]);
 
 /**
  * Method blocks a non-card leg can carry (gateway `SplitPaymentLegDto`). Meal
@@ -451,7 +455,8 @@ function assertMethodLeg(leg, path) {
  * rules: known fields only, 1–5 legs, integer minor-unit amounts that add up
  * to `totalAmount`, a card leg with `cardToken` and no method block, a non-card
  * leg with exactly its own block (with `providerCode`) and no card fields, one
- * leg per provider, `callbackUrl` when a card leg uses 3D Secure.
+ * leg per provider, `callbackUrl` when a card leg uses 3D Secure, and the order
+ * details (buyer, billing address, basket; shipping address for a physical item).
  */
 function assertSplitPaymentPayload(body) {
   if (!isPlainObject(body)) {
@@ -464,6 +469,7 @@ function assertSplitPaymentPayload(body) {
     throw new ConfigurationError(`currency must be an ISO 4217 code such as TRY; got ${JSON.stringify(body.currency)}.`);
   }
   requireNonEmptyText(body.ownerRef, 'ownerRef');
+  assertOrderDetails(body, 'A split payment');
   if (given(body.orderId)) requireNonEmptyText(body.orderId, 'orderId');
   if (given(body.ownerScope) && !OWNER_SCOPES.includes(body.ownerScope)) {
     throw new ConfigurationError(`ownerScope can only be ${OWNER_SCOPES.join(', ')}; got ${JSON.stringify(body.ownerScope)}.`);

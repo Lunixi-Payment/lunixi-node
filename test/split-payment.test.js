@@ -28,6 +28,7 @@ const {
   ValidationError,
   ApiError,
 } = require('../src');
+const { orderDetails, withOrder, completeOrder } = require('./fixtures/order-details');
 
 const SPLIT_ID = '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
 const LEG_PAYMENT_ID = '9a7d5e3c-1b2a-4f6e-8d0c-7b6a5f4e3d2c';
@@ -63,7 +64,7 @@ function jsonResponse(status, body) {
 }
 
 function cardAndMobileBilling() {
-  return new SplitPaymentRequest('100000', 'try', 'cuk_abc123')
+  return completeOrder(new SplitPaymentRequest('100000', 'try', 'cuk_abc123'), '100000')
     .withOrderId('order-2026-001')
     .withCallbackUrl('https://merchant.example/split-return')
     .addCardLeg('ct_vault_1', '60000', { force3D: true })
@@ -94,6 +95,7 @@ test('SplitPaymentRequest builds a card leg and a method leg with the direct/pay
     ownerRef: 'cuk_abc123',
     orderId: 'order-2026-001',
     callbackUrl: 'https://merchant.example/split-return',
+    ...orderDetails('100000'),
     legs: [
       { cardToken: 'ct_vault_1', amount: "60000", force3D: true },
       { paymentMethod: 'MOBILE_BILLING', amount: "40000", mobileBilling: { providerCode: 'PAYCELL_MOBILE_BILLING', gsmNumber: '+905321234567' } },
@@ -102,7 +104,7 @@ test('SplitPaymentRequest builds a card leg and a method leg with the direct/pay
 });
 
 test('every key the builder emits is a gateway DTO field', () => {
-  const body = new SplitPaymentRequest('30000', 'TRY', 'cuk_1')
+  const body = completeOrder(new SplitPaymentRequest('30000', 'TRY', 'cuk_1'), '30000')
     .addCardLeg('ct_1', '10000', { installment: 3, installmentQuoteToken: 'iq_1' })
     .addMethodLeg(PaymentMethod.WALLET, 'PAYCELL_WALLET', '10000', { gsmNumber: '+905321234567' })
     .addMethodLeg(PaymentMethod.PROMISSORY_NOTE, 'EXAMPLE_PROVIDER', '10000', { noteCount: 3, debtorType: 'INDIVIDUAL' })
@@ -120,7 +122,7 @@ test('every key the builder emits is a gateway DTO field', () => {
 });
 
 test('the legs must add up to totalAmount', () => {
-  const request = new SplitPaymentRequest('100000', 'TRY', 'cuk_1').addCardLeg('ct_1', '60000').addCardLeg('ct_2', '30000');
+  const request = completeOrder(new SplitPaymentRequest('100000', 'TRY', 'cuk_1'), '100000').addCardLeg('ct_1', '60000').addCardLeg('ct_2', '30000');
   assert.throws(() => request.toJSON(), /add up to 90000 but totalAmount is 100000/);
 });
 
@@ -131,7 +133,7 @@ test('a method leg needs providerCode and only its own block; card fields stay o
   assert.throws(() => base().addMethodLeg(PaymentMethod.MOBILE_BILLING, 'PAYCELL_MOBILE_BILLING', '10000', { providerCode: 'X' }), ConfigurationError);
   assert.throws(() => base().addMethodLeg(PaymentMethod.BNPL, 'X', '10000'), /cannot be a split payment leg/);
 
-  const raw = (leg) => ({ totalAmount: "10000", currency: 'TRY', ownerRef: 'cuk_1', legs: [leg] });
+  const raw = (leg) => withOrder({ totalAmount: "10000", currency: 'TRY', ownerRef: 'cuk_1', legs: [leg] });
   const { client } = makeClient();
   const refused = [
     { paymentMethod: 'MOBILE_BILLING', amount: "10000", mobileBilling: { gsmNumber: '+905321234567' } },
@@ -156,25 +158,25 @@ test('a method leg needs providerCode and only its own block; card fields stay o
 
 test('one leg per provider and one leg per card', () => {
   assert.throws(
-    () => new SplitPaymentRequest('20000', 'TRY', 'cuk_1')
+    () => completeOrder(new SplitPaymentRequest('20000', 'TRY', 'cuk_1'), '20000')
       .addMethodLeg(PaymentMethod.WALLET, 'PAYCELL_WALLET', '10000')
       .addMethodLeg(PaymentMethod.WALLET, 'PAYCELL_WALLET', '10000')
       .toJSON(),
     /one leg per provider/,
   );
   assert.throws(
-    () => new SplitPaymentRequest('20000', 'TRY', 'cuk_1').addCardLeg('ct_1', '10000').addCardLeg('ct_1', '10000').toJSON(),
+    () => completeOrder(new SplitPaymentRequest('20000', 'TRY', 'cuk_1'), '20000').addCardLeg('ct_1', '10000').addCardLeg('ct_1', '10000').toJSON(),
     /same card/,
   );
 });
 
 test('3D Secure on a card leg needs callbackUrl; 1 to 5 legs', () => {
   assert.throws(
-    () => new SplitPaymentRequest('10000', 'TRY', 'cuk_1').addCardLeg('ct_1', '10000', { force3D: true }).toJSON(),
+    () => completeOrder(new SplitPaymentRequest('10000', 'TRY', 'cuk_1'), '10000').addCardLeg('ct_1', '10000', { force3D: true }).toJSON(),
     /callbackUrl is required/,
   );
-  assert.throws(() => new SplitPaymentRequest('10000', 'TRY', 'cuk_1').toJSON(), /1 to 5 legs/);
-  const six = new SplitPaymentRequest('6000', 'TRY', 'cuk_1');
+  assert.throws(() => completeOrder(new SplitPaymentRequest('10000', 'TRY', 'cuk_1'), '10000').toJSON(), /1 to 5 legs/);
+  const six = completeOrder(new SplitPaymentRequest('6000', 'TRY', 'cuk_1'), '6000');
   for (let i = 0; i < 6; i += 1) six.addCardLeg(`ct_${i}`, '1000');
   assert.throws(() => six.toJSON(), /1 to 5 legs/);
 });
@@ -346,7 +348,10 @@ test('value sets match the gateway', () => {
     'payment.method.selection_attempts_exhausted',
     'payment.checkout.order_locked',
   ]);
-  assert.deepEqual(SPLIT_PAYMENT_FIELDS, ['totalAmount', 'currency', 'ownerRef', 'legs', 'orderId', 'ownerScope', 'callbackUrl']);
+  assert.deepEqual(SPLIT_PAYMENT_FIELDS, [
+    'totalAmount', 'currency', 'ownerRef', 'legs', 'orderId', 'ownerScope', 'callbackUrl',
+    'buyer', 'billingAddress', 'shippingAddress', 'basketItems',
+  ]);
 });
 
 test('index.d.ts declares exactly the methods SplitPaymentRequest and the split client calls have', () => {

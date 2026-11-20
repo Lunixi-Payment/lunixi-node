@@ -15,6 +15,7 @@ const {
   DirectMethodPaymentRequest,
   ConfigurationError,
 } = require('../src');
+const { ADDRESS, completeOrder } = require('./fixtures/order-details');
 
 function makeClient() {
   const keys = LunixiClient.generateKeyPair();
@@ -74,7 +75,7 @@ test('createIntent sends preauth: true to POST /payments/intents', async () => {
   const { client, calls } = makeClient();
 
   await client.payments.createIntent(
-    new CreateIntentRequest('10050', 'TRY', 'ORD-PRE-5').withPreauth(true),
+    completeOrder(new CreateIntentRequest('10050', 'TRY', 'ORD-PRE-5'), '10050').withPreauth(true),
     'idem-intent-pre',
   );
 
@@ -89,7 +90,7 @@ test('createMarketplaceIntent carries the same typed preauth field', async () =>
   const { client, calls } = makeClient();
 
   await client.payments.createMarketplaceIntent(
-    new CreateIntentRequest('10050', 'TRY', 'ORD-PRE-6').withPreauth(true),
+    completeOrder(new CreateIntentRequest('10050', 'TRY', 'ORD-PRE-6'), '10050').withPreauth(true),
     'idem-mp-pre',
   );
 
@@ -162,6 +163,7 @@ function cardRequest() {
       city: 'Istanbul',
       country: 'Turkey',
     }))
+    .withShippingAddress(new Address(ADDRESS))
     .withBasketItems([
       new BasketItem({
         id: 'SKU-001',

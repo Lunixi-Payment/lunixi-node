@@ -110,6 +110,57 @@ merchantApp.use('/billing', createCheckoutApp({ lunixi, nativeCheckout }));
 - In responses and webhooks `amount` is the charged amount, installment fee
   included.
 
+## Order details (required)
+
+Payment providers do not start a payment without the buyer, so every payment
+endpoint requires the order details: intents (`createIntent`,
+`createMarketplaceIntent`), `directMethodPayment` (card included), split
+payments, marketplace card charges and card storage.
+
+- `buyer`: `name`, `surname`, `identityNumber` (Turkish ID or passport number),
+  `email` (ASCII), `gsmNumber`, `city`, `country`, `zipCode`, `ip` (the buyer's
+  browser IPv4/IPv6 address, not your server's) — `BUYER_REQUIRED_FIELDS`.
+  `createIntent()` and `createMarketplaceIntent()` may leave out `ip`: the
+  buyer pays on the Lunixi form, which takes the IP from the buyer's browser
+  (`CHECKOUT_INTENT_BUYER_OPTIONAL_FIELDS`). A given `ip` is sent and wins.
+- `billingAddress`: `contactName`, `address`, `city`, `country`, `zipCode` —
+  `ADDRESS_REQUIRED_FIELDS`.
+- `basketItems`: at least one item (`id`, `name`, `category1`, `itemType`,
+  `price`); the `price` values add up to `amount`.
+- `shippingAddress`: required when an item is `PHYSICAL`.
+- `storeCard()` takes the buyer and billing address only (no basket).
+- A wallet card top-up (`wallet.topups.startCard`) takes `buyer` and
+  `billingAddress` too.
+
+The SDK checks this before sending and throws `ConfigurationError` naming the
+missing paths (`buyer.email`, `shippingAddress` …); `missingOrderDetails(body)`
+returns the same list. The gateway answers a missing field with 400
+`payment.order.field_required` and an invalid one with
+`payment.order.field_invalid` (`OrderFieldErrorCode`); `error.response.details`
+carries `field`, `reason` (`OrderFieldReason`) and `fields`.
+
+```js
+const { Buyer, Address, BasketItem, CreateIntentRequest } = require('@lunixi/node-sdk');
+
+const buyer = new Buyer({
+  name: 'Ada', surname: 'Yilmaz', identityNumber: '11111111111', email: 'ada@example.com',
+  gsmNumber: '+905350000000', city: 'Istanbul', country: 'Turkey', zipCode: '34000', ip: buyerIp,
+});
+const billingAddress = new Address({
+  contactName: 'Ada Yilmaz', address: 'Example Street 1', city: 'Istanbul', country: 'Turkey', zipCode: '34000',
+});
+const basketItems = [
+  new BasketItem({ id: 'SKU-1', name: 'Gift card', category1: 'Digital', itemType: BasketItem.TYPE_VIRTUAL, price: '10050' }),
+];
+
+const request = new CreateIntentRequest('10050', 'TRY', 'ORD-1042')
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems); // a PHYSICAL item also needs .withShippingAddress(address)
+```
+
+The examples below reuse `buyer` and `billingAddress`; `basketItems` stands for each order's items, whose `price` values add up to that request's amount.
+
 ## Basket items and insurance
 
 `itemType` is `PHYSICAL` or `VIRTUAL` on every endpoint.
@@ -463,7 +514,10 @@ const order = await client.insurance.createOrder({
 // 4. Pay the insured items plus the premium item; amount is the sum.
 const premium = InsuranceClient.premiumBasketItem(order, { name: 'Ticket cancellation insurance', category1: 'insurance' });
 const created = await client.payments.createIntent(
-  new CreateIntentRequest((100000n + BigInt(order.premiumAmount)).toString(), 'TRY', 'ORD-1042').withBasketItems([ticket, premium]) /* buyer, addresses … */,
+  new CreateIntentRequest((100000n + BigInt(order.premiumAmount)).toString(), 'TRY', 'ORD-1042')
+    .withBuyer(buyer)
+    .withBillingAddress(billingAddress)
+    .withBasketItems([ticket, premium]),
   'checkout:ORD-1042',
 );
 
@@ -619,7 +673,12 @@ per-request signature.
 ```js
 const { SubscriptionCollectionMethod, isSubscriptionActive } = require('@lunixi/node-sdk');
 
-const customer = await client.subscriptions.customers.upsert({ externalId: 'user-42', email: 'ada@example.com' });
+// Renewals take the buyer from this record: identity, contact and billing address are required.
+const customer = await client.subscriptions.customers.upsert({
+  externalId: 'user-42', name: 'Ada', surname: 'Yilmaz', email: 'ada@example.com', gsmNumber: '+905350000000',
+  identityNumber: '11111111111', billingAddress: 'Example Street 1', billingCity: 'Istanbul',
+  billingCountry: 'Turkey', billingZipCode: '34000',
+});
 const plan = await client.subscriptions.plans.create({
   productId: 'prod_1', code: 'pro-monthly', name: 'Pro', price: '9900', currency: 'TRY',
   billing: { frequency: 'MONTHLY', interval: 1 },
@@ -713,7 +772,7 @@ const link = await client.marketplace.onboardingToken(dealer.id);
 // Send the dealer to marketplaceOnboardingUrl(link): KYC, IBAN and contract, then ACTIVE.
 
 const intent = await client.marketplace.createCheckoutIntent(
-  new CreateIntentRequest('100000', 'TRY', 'ORD-7').withBasketItems(basketItems),
+  new CreateIntentRequest('100000', 'TRY', 'ORD-7').withBuyer(buyer).withBillingAddress(billingAddress).withBasketItems(basketItems),
   [
     { subDealerId: 'd_alice', amountMinor: '60000' },
     { subDealerId: 'd_bob', amountMinor: '40000' },
@@ -747,7 +806,11 @@ payment becomes `AUTHORIZED`; take it with `payments.capture()` or release it wi
 it, or with `withPreauth(false)`, the amount is captured immediately.
 
 ```js
-const request = new CreateIntentRequest('10050', 'TRY', 'ORD-1042').withPreauth(true);
+const request = new CreateIntentRequest('10050', 'TRY', 'ORD-1042')
+  .withPreauth(true)
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems);
 const intent = await lunixi.payments.createIntent(request, 'checkout:ORD-1042');
 // later, once the payment is AUTHORIZED:
 await lunixi.payments.capture(paymentId, undefined, 'capture:ORD-1042');
@@ -763,11 +826,15 @@ can narrow the choice but never widen it. Without it there is no restriction.
 
 ```js
 // At most 3 installments for this order.
-const request = new CreateIntentRequest('10050', 'TRY', 'ORD-1042').withEnabledInstallments([1, 2, 3]);
+const request = new CreateIntentRequest('10050', 'TRY', 'ORD-1042')
+  .withEnabledInstallments([1, 2, 3])
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems);
 const intent = await lunixi.payments.createIntent(request, 'checkout:ORD-1042');
 
 // Single payment only (for example gold or gift cards).
-new CreateIntentRequest('10050', 'TRY', 'ORD-1043').withEnabledInstallments([1]);
+new CreateIntentRequest('10050', 'TRY', 'ORD-1043').withEnabledInstallments([1]) /* + buyer, billingAddress, basketItems */;
 ```
 
 The counts are integers from 1 to 36 and must include 1; a duplicate or an
@@ -799,7 +866,7 @@ most merchants should use the hosted checkout (`createIntent()`).
   charged without 3D Secure; the bank may still ask for it with the same action.
 - `withInstallment(count, quoteToken)` with the quote from
   `payments.installmentOptions()`; the system adds the installment fee.
-- Send `buyer`, `billingAddress` and `basketItems` with the card.
+- `buyer`, `billingAddress` and `basketItems` are required (see Order details).
 
 ```js
 const request = new DirectMethodPaymentRequest('15000', 'TRY', 'ORD-1042')
@@ -861,7 +928,10 @@ const provider = method.providers[0]; // the provider your buyer picked
 
 const request = new DirectMethodPaymentRequest('5000', 'TRY', 'ORD-1042')
   .withMethodFields(PaymentMethod.MOBILE_BILLING, provider.providerCode, { gsmNumber: '+905321234567' })
-  .withCallbackUrl('https://merchant.example/payment/callback');
+  .withCallbackUrl('https://merchant.example/payment/callback')
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems);
 
 const started = await lunixi.payments.directMethodPayment(request, 'pay:ORD-1042');
 if (started.data.action?.type === PaymentActionType.OTP) {
@@ -908,7 +978,10 @@ if (method.providers.length > 1) {
 // PLATFORM without a pick: providerCode stays null; the platform picks the provider.
 
 const request = new DirectMethodPaymentRequest('5000', 'TRY', 'ORD-1043')
-  .withMethodFields(method.paymentMethod, providerCode, fields);
+  .withMethodFields(method.paymentMethod, providerCode, fields)
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems);
 ```
 
 - A declined payment is HTTP 400 and throws `ValidationError`; `error.response.data`
@@ -944,7 +1017,10 @@ const banks = method.banks; // [{ bankCode: '0062', bankName: 'T. GARANTİ BANKA
 
 const request = new DirectMethodPaymentRequest('5000', 'TRY', 'ORD-1044')
   .withMethodFields(PaymentMethod.OPEN_BANKING, null, { bankCode: banks[0].bankCode /* the buyer's pick */ })
-  .withCallbackUrl('https://merchant.example/payment/callback');
+  .withCallbackUrl('https://merchant.example/payment/callback')
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems);
 
 const started = await lunixi.payments.directMethodPayment(request, 'pay:ORD-1044');
 if (started.data.action?.type === PaymentActionType.REDIRECT) {
@@ -1009,6 +1085,9 @@ const quote = await lunixi.payments.installmentOptions(
 const request = new SplitPaymentRequest('100000', 'TRY', cardUserKey)
   .withOrderId('ORD-1050')
   .withCallbackUrl('https://merchant.example/payment/callback')
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems)
   .addCardLeg(cardAToken, '60000', { force3D: true })
   .addCardLeg(cardBToken, '40000', { installment: 3, installmentQuoteToken: quote.data.quoteToken });
 
@@ -1044,6 +1123,9 @@ const mobileBilling = splitProvider(PaymentMethod.MOBILE_BILLING);
 const request = new SplitPaymentRequest('100000', 'TRY', cardUserKey)
   .withOrderId('ORD-1051')
   .withCallbackUrl('https://merchant.example/payment/callback')
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems)
   .addCardLeg(cardAToken, '30000', { force3D: true })
   .addCardLeg(cardBToken, '25000', { installment: 3, installmentQuoteToken: cardBQuoteToken })
   .addMethodLeg(PaymentMethod.WALLET, wallet.providerCode, '20000', { gsmNumber: buyerGsm })
@@ -1213,7 +1295,9 @@ const request = new DirectMethodPaymentRequest('300000', 'TRY', 'ORD-2001')
     { amount: "100000", dueDate: '2030-01-15' },
     { amount: "200000", dueDate: '2030-02-15' },
   ])
-  .withBuyer(buyer);
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems);
 
 const payment = await lunixi.payments.directMethodPayment(request, 'pay:ORD-2001');
 const notes = await lunixi.payments.getPromissoryNotes(payment.data.paymentId);

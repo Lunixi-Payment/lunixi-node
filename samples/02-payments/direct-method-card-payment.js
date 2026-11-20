@@ -7,7 +7,7 @@
 // 3D Secure (the bank may still ask for it with the same REDIRECT action).
 
 const { CardDetails, DirectMethodPaymentRequest } = require('../../src');
-const { sampleClient, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
+const { sampleClient, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleShippingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
 
 (async () => {
   const amount = "10050";
@@ -23,6 +23,7 @@ const { sampleClient, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleB
     .withCallbackUrl('https://merchant.example/payment/callback')
     .withBuyer(sampleBuyer())
     .withBillingAddress(sampleBillingAddress())
+    .withShippingAddress(sampleShippingAddress())
     .withBasketItems(sampleBasketItems(amount));
 
   print(await sampleClient().payments.directMethodPayment(request, idempotencyKey('direct-method-card')));

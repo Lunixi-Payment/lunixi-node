@@ -11,6 +11,7 @@ const {
   ConfigurationError,
   ApiError,
 } = require('../src');
+const { orderDetails } = require('./fixtures/order-details');
 
 const BASE_URL = 'https://gw.example.com';
 const TOKEN_PATH = '/api/v1/auth/token';
@@ -151,7 +152,7 @@ const INVOCATIONS = {
   'operations.iterate': async (w) => { for await (const item of w.operations.iterate({ endUserId: ID.endUser })) void item; },
   'operations.get': (w) => w.operations.get(ID.operation),
   'operations.getReceipt': (w) => w.operations.getReceipt(ID.operation),
-  'topups.startCard': (w) => w.topups.startCard({ creditWalletAccountId: ID.account, amount: '25000', currency: 'TRY', returnUrl: 'https://merchant.example/return' }, 'topup-1'),
+  'topups.startCard': (w) => w.topups.startCard({ creditWalletAccountId: ID.account, amount: '25000', currency: 'TRY', returnUrl: 'https://merchant.example/return', ...orderDetails() }, 'topup-1'),
   'topups.get': (w) => w.topups.get(ID.operation),
   'topups.refund': (w) => w.topups.refund(ID.operation, { reason: 'customer request', requesterPrincipal: 'ops-1', approverPrincipal: 'ops-2' }),
   'topups.agent': (w) => w.topups.agent({ agentId: ID.agent, creditWalletAccountId: ID.account, amount: '10000', currency: 'TRY' }, 'agent-topup-1'),

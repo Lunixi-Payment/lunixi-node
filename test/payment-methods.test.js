@@ -25,6 +25,7 @@ const {
   ValidationError,
   ApiError,
 } = require('../src');
+const { BUYER, ADDRESS, orderDetails, withOrder, completeOrder } = require('./fixtures/order-details');
 
 const PAYMENT_ID = '3f1c2a9e-5b7d-4c1e-9a2b-6d8e0f1a2b3c';
 
@@ -51,7 +52,7 @@ function makeClient(answer = () => [200, { status: 'success', code: 'SUCCESS', d
 }
 
 function mobileBillingRequest() {
-  return new DirectMethodPaymentRequest('5000', 'try', 'ORD-MB-1')
+  return completeOrder(new DirectMethodPaymentRequest('5000', 'try', 'ORD-MB-1'), '5000')
     .withMethodFields(PaymentMethod.MOBILE_BILLING, null, { gsmNumber: '+905321234567' })
     .withCallbackUrl('https://merchant.example.com/payment/callback');
 }
@@ -93,6 +94,7 @@ test('withMethodFields writes paymentMethod and only the method block', () => {
     currency: 'TRY',
     orderId: 'ORD-MB-1',
     callbackUrl: 'https://merchant.example.com/payment/callback',
+    ...orderDetails('5000'),
     mobileBilling: { gsmNumber: '+905321234567' },
   });
 });
@@ -270,7 +272,7 @@ test('directMethodPayment refuses to send without an Idempotency-Key', async () 
 
 test('a raw body is checked against the DTO before sending', async () => {
   const { client, calls } = makeClient();
-  const base = { paymentMethod: 'MOBILE_BILLING', amount: "5000", currency: 'TRY', orderId: 'O', mobileBilling: {} };
+  const base = withOrder({ paymentMethod: 'MOBILE_BILLING', amount: "5000", currency: 'TRY', orderId: 'O', mobileBilling: {} });
 
   const bad = [
     { ...base, autoCapture: false },
@@ -611,9 +613,9 @@ test('a card goes to direct/payment as paymentMethod CARD, with force3D only whe
   const { client, calls } = makeClient();
   const base = () => new DirectMethodPaymentRequest('10050', 'TRY', 'ORD-D-1')
     .withCard(card())
-    .withBuyer(new Buyer({ name: 'Ada' }))
-    .withBillingAddress(new Address({ city: 'Istanbul' }))
-    .withBasketItems([new BasketItem({ id: 'i1', price: "10050" })]);
+    .withBuyer(new Buyer(BUYER))
+    .withBillingAddress(new Address(ADDRESS))
+    .withBasketItems([new BasketItem({ id: 'i1', price: "10050", name: 'Demo Product', category1: 'Demo', itemType: 'VIRTUAL' })]);
 
   await client.payments.directMethodPayment(base(), 'k-card');
   await client.payments.directMethodPayment(base().withForce3D(true), 'k-card-3d');
@@ -634,7 +636,7 @@ test('a card goes to direct/payment as paymentMethod CARD, with force3D only whe
 
 test('a stored card is charged through direct/payment with cardUserKey + cardToken', async () => {
   const { client, calls } = makeClient();
-  const request = new DirectMethodPaymentRequest('10050', 'TRY', 'ORD-S-1')
+  const request = completeOrder(new DirectMethodPaymentRequest('10050', 'TRY', 'ORD-S-1'), '10050')
     .withCard(new CardDetails({ cardUserKey: 'cust_1', cardToken: 'ct_1', cvcNumber: '123' }));
 
   await client.payments.directMethodPayment(request, 'k-stored');

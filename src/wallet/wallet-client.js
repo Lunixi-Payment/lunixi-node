@@ -280,7 +280,10 @@ class WalletTopups {
   /**
    * Starts a card top-up. Render `checkoutFormContent` (or follow
    * `redirectUrl` / `threeDsHtml`); the wallet is credited when the payment
-   * completes (`wallet.topup.completed`).
+   * completes (`wallet.topup.completed`). `buyer` (`name`, `surname`,
+   * `identityNumber`, `email`, `gsmNumber`, `ip`) and `billingAddress` are
+   * required; a missing field is 400 `payment.order.field_required` and
+   * `error.response.details.fields` lists the paths. Retry with a new key.
    */
   async startCard(request, idempotencyKey) {
     return unwrap(await this.call('startCardTopup', {}, request, idempotencyKey));

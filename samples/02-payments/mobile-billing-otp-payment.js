@@ -11,7 +11,7 @@
 
 const readline = require('node:readline/promises');
 const { DirectMethodPaymentRequest, PaymentMethod, PaymentActionType } = require('../../src');
-const { sampleClient, env, idempotencyKey, sampleBuyer, sampleBasketItems, print } = require('../_common/bootstrap');
+const { sampleClient, env, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleShippingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
 
 (async () => {
   const client = sampleClient();
@@ -33,6 +33,8 @@ const { sampleClient, env, idempotencyKey, sampleBuyer, sampleBasketItems, print
   const request = new DirectMethodPaymentRequest(amount, 'TRY', orderId)
     .withMethodFields(PaymentMethod.MOBILE_BILLING, provider.providerCode, fields)
     .withBuyer(sampleBuyer())
+    .withBillingAddress(sampleBillingAddress())
+    .withShippingAddress(sampleShippingAddress())
     .withBasketItems(sampleBasketItems(amount))
     .withCallbackUrl('https://merchant.example/payment/callback');
 

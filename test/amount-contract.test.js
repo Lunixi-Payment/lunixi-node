@@ -23,6 +23,7 @@ const {
   REMOVED_AMOUNT_FIELDS,
   ConfigurationError,
 } = require('../src');
+const { BUYER, ADDRESS, completeOrder } = require('./fixtures/order-details');
 
 const AMOUNT_BUILDERS = ['CreateIntentRequest', 'DirectMethodPaymentRequest'];
 const INVALID_AMOUNTS = [0, -1, 100.5, 10050, null, undefined, Number.NaN, Number.MAX_SAFE_INTEGER + 1];
@@ -65,8 +66,9 @@ function basket(amount) {
 function cardRequest(amount = "10050") {
   return new DirectMethodPaymentRequest(amount, 'TRY', 'ORD-AMT-1')
     .withCard(card())
-    .withBuyer(new Buyer({ name: 'Ada', surname: 'Yilmaz' }))
-    .withBillingAddress(new Address({ city: 'Istanbul' }))
+    .withBuyer(new Buyer(BUYER))
+    .withBillingAddress(new Address(ADDRESS))
+    .withShippingAddress(new Address(ADDRESS))
     .withBasketItems(basket(amount));
 }
 
@@ -138,10 +140,10 @@ test('the direct/payment field list carries amount and none of the removed field
 
 test('a raw body with price or paidPrice is refused before anything is sent', async () => {
   const { client, calls } = makeClient();
-  const intent = new CreateIntentRequest('10050', 'TRY', 'ORD-AMT-1').toJSON();
+  const intent = completeOrder(new CreateIntentRequest('10050', 'TRY', 'ORD-AMT-1'), '10050').toJSON();
   const marketplace = { ...intent, sellers: [{ subDealerId: 'd_1', amountMinor: '10050' }], multiSellerPolicy: 'ALL_OR_NOTHING' };
   const methodCard = cardRequest().toJSON();
-  const method = new DirectMethodPaymentRequest('10050', 'TRY', 'ORD-AMT-1')
+  const method = completeOrder(new DirectMethodPaymentRequest('10050', 'TRY', 'ORD-AMT-1'), '10050')
     .withMethodFields(PaymentMethod.MOBILE_BILLING, null, { gsmNumber: '+905321234567' })
     .toJSON();
 

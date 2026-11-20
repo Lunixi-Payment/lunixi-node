@@ -11,7 +11,7 @@
 
 const readline = require('node:readline/promises');
 const { SplitPaymentRequest, SplitPendingStep, PaymentMethod } = require('../../src');
-const { sampleClient, env, requiredEnv, print } = require('../_common/bootstrap');
+const { sampleClient, env, requiredEnv, sampleBuyer, sampleBillingAddress, sampleShippingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
 
 (async () => {
   const client = sampleClient();
@@ -23,6 +23,10 @@ const { sampleClient, env, requiredEnv, print } = require('../_common/bootstrap'
   const orderId = `ORD-SPLIT-${Date.now()}`;
   const request = new SplitPaymentRequest('10000', 'TRY', requiredEnv('LUNIXI_CARD_USER_KEY'))
     .withOrderId(orderId)
+    .withBuyer(sampleBuyer())
+    .withBillingAddress(sampleBillingAddress())
+    .withShippingAddress(sampleShippingAddress())
+    .withBasketItems(sampleBasketItems('10000'))
     .addCardLeg(requiredEnv('LUNIXI_STORED_CARD_TOKEN'), '6000')
     .addMethodLeg(PaymentMethod.MOBILE_BILLING, provider.providerCode, '4000', { gsmNumber: env('LUNIXI_BUYER_GSM', '+905350000000') });
   const key = `split:${orderId}`;

@@ -6,7 +6,7 @@
 // REDIRECT action).
 
 const { CardDetails, DirectMethodPaymentRequest } = require('../../src');
-const { sampleClient, requiredEnv, env, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
+const { sampleClient, requiredEnv, env, idempotencyKey, sampleBuyer, sampleBillingAddress, sampleShippingAddress, sampleBasketItems, print } = require('../_common/bootstrap');
 
 (async () => {
   const amount = "10050";
@@ -19,6 +19,7 @@ const { sampleClient, requiredEnv, env, idempotencyKey, sampleBuyer, sampleBilli
     }))
     .withBuyer(sampleBuyer())
     .withBillingAddress(sampleBillingAddress())
+    .withShippingAddress(sampleShippingAddress())
     .withBasketItems(sampleBasketItems(amount))
     .withPaymentChannel('WEB')
     .withPaymentGroup('PRODUCT')

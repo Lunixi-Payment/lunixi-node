@@ -45,6 +45,15 @@ class SplitPaymentRequest {
   /** Where the buyer returns after a card leg's 3D Secure step. Required when a card leg sets `force3D`. */
   withCallbackUrl(value) { this.payload.callbackUrl = value; return this; }
 
+  /** The buyer (required). Every leg goes to the payment provider with it. */
+  withBuyer(value) { this.payload.buyer = plainOf(value); return this; }
+  /** The billing address (required). */
+  withBillingAddress(value) { this.payload.billingAddress = plainOf(value); return this; }
+  /** The shipping address; required when a basket item is `PHYSICAL`. */
+  withShippingAddress(value) { this.payload.shippingAddress = plainOf(value); return this; }
+  /** Basket items (at least one); their `price` values add up to `totalAmount`. */
+  withBasketItems(value) { this.payload.basketItems = value.map(plainOf); return this; }
+
   /** A stored card leg (`cardToken` of a card saved for `ownerRef`). */
   addCardLeg(cardToken, amount, options = {}) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -84,12 +93,17 @@ class SplitPaymentRequest {
 
   toJSON() {
     const body = { ...this.payload, legs: this.legs.map((leg) => ({ ...leg })) };
-    for (const key of ['orderId', 'callbackUrl']) {
+    for (const key of ['orderId', 'callbackUrl', 'shippingAddress']) {
       if (body[key] === undefined || body[key] === null) delete body[key];
     }
     assertSplitPaymentPayload(body);
     return body;
   }
+}
+
+/** A DTO (`Buyer`, `Address`, `BasketItem`) or a plain object. */
+function plainOf(value) {
+  return value && typeof value.toJSON === 'function' ? value.toJSON() : value;
 }
 
 module.exports = { SplitPaymentRequest };

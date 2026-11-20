@@ -18,6 +18,7 @@ const {
   BankTransferEvents,
   ConfigurationError,
 } = require('../src');
+const { withOrder } = require('./fixtures/order-details');
 
 const PAYMENT_ID = 'a71c2e4b-0f6d-4b8a-9c1e-2d3f4a5b6c7d';
 const EXCEPTION_ID = '3d2b9a1c-7e4f-4b2a-8c6d-1e2f3a4b5c6d';
@@ -85,7 +86,7 @@ test('direct payment returns the DISPLAY transfer instruction; a raw body with p
       action: { id: 'act_1', type: 'DISPLAY', expiresAt: INSTRUCTION.expiresAt, bankTransfer: INSTRUCTION },
     },
   }]);
-  const raw = { paymentMethod: 'BANK_TRANSFER', amount: '125000', currency: 'TRY', orderId: 'ORDER-2041', bankTransfer: { bankCode: '0062' } };
+  const raw = withOrder({ paymentMethod: 'BANK_TRANSFER', amount: '125000', currency: 'TRY', orderId: 'ORDER-2041', bankTransfer: { bankCode: '0062' } });
 
   await assert.rejects(
     () => client.payments.directMethodPayment({ ...raw, bankTransfer: { providerCode: 'X', bankCode: '0062' } }, 'k-0'),

@@ -25,6 +25,7 @@ const {
   ApiError,
   ServiceUnavailableError,
 } = require('../src');
+const { orderDetails, withOrder, completeOrder } = require('./fixtures/order-details');
 
 const PAYMENT_ID = '7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
 
@@ -85,7 +86,7 @@ function makeClient(answer = () => jsonResponse(200, { status: 'success', code: 
 }
 
 function promissoryRequest() {
-  return new DirectMethodPaymentRequest('300000', 'TRY', 'ORD-PN-1')
+  return completeOrder(new DirectMethodPaymentRequest('300000', 'TRY', 'ORD-PN-1'), '300000')
     .withMethodFields(PaymentMethod.PROMISSORY_NOTE, null, DEBTOR)
     .withPromissoryNoteSchedule(SCHEDULE);
 }
@@ -137,6 +138,7 @@ test('a schedule goes into the promissoryNote block next to the provider fields'
     amount: "300000",
     currency: 'TRY',
     orderId: 'ORD-PN-1',
+    ...orderDetails('300000'),
     promissoryNote: { ...DEBTOR, schedule: SCHEDULE },
   });
   for (const key of Object.keys(body)) assert.ok(DIRECT_METHOD_PAYMENT_FIELDS.includes(key), key);
@@ -250,7 +252,7 @@ test('directMethodPayment sends the promissory-note body signed and keyed; the a
 
 test('a raw promissory-note body is checked for its plan before sending', async () => {
   const { client, calls } = makeClient();
-  const raw = (promissoryNote) => ({ paymentMethod: 'PROMISSORY_NOTE', amount: "300000", currency: 'TRY', orderId: 'O', promissoryNote });
+  const raw = (promissoryNote) => withOrder({ paymentMethod: 'PROMISSORY_NOTE', amount: "300000", currency: 'TRY', orderId: 'O', promissoryNote });
 
   await assert.rejects(() => client.payments.directMethodPayment(raw({ ...DEBTOR }), 'k-1'), /schedule .* or a noteCount/);
   await assert.rejects(() => client.payments.directMethodPayment(raw({ schedule: SCHEDULE, noteCount: '2' }), 'k-2'), /either schedule or noteCount/);
@@ -298,7 +300,7 @@ test('an intent carries promissoryNote.schedule only', () => {
 
 test('createIntent checks a raw promissoryNote before sending', async () => {
   const { client, calls } = makeClient();
-  const raw = (promissoryNote) => ({ amount: "300000", currency: 'TRY', orderId: 'O', paymentMethod: 'PROMISSORY_NOTE', promissoryNote });
+  const raw = (promissoryNote) => withOrder({ amount: "300000", currency: 'TRY', orderId: 'O', paymentMethod: 'PROMISSORY_NOTE', promissoryNote });
 
   await assert.rejects(() => client.payments.createIntent(raw({ noteCount: '3' })), /carries only schedule/);
   await assert.rejects(() => client.payments.createIntent(raw({ schedule: [] })), ConfigurationError);

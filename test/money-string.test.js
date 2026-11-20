@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { CreateIntentRequest, SplitPaymentRequest, decimalToMinor } = require('../src');
 const { minor, validateMoneyFields } = require('../src/money');
 const { ApiClient } = require('../src/api-client');
+const { completeOrder } = require('./fixtures/order-details');
 const LARGE = '9007199254740993';
 test('canonical fiat strings preserve large amounts and signed balances', () => {
   assert.equal(new CreateIntentRequest(LARGE, 'TRY', 'order').toJSON().amount, LARGE);
@@ -22,7 +23,7 @@ test('decimal text uses actual JPY TRY KWD precision', () => {
   assert.throws(() => decimalToMinor(1, 'TRY'));
 });
 test('split addition remains exact above JavaScript safe integers', () => {
-  const request = new SplitPaymentRequest(LARGE, 'TRY', 'owner').addCardLeg('card-1', '9007199254740992').addCardLeg('card-2', '1');
+  const request = completeOrder(new SplitPaymentRequest(LARGE, 'TRY', 'owner'), LARGE).addCardLeg('card-1', '9007199254740992').addCardLeg('card-2', '1');
   assert.equal(request.toJSON().totalAmount, LARGE);
 });
 test('advanced request and response boundaries reject numeric money and preserve wire strings', async () => {
@@ -53,7 +54,7 @@ test('pending split protocol responses reject numeric money', async () => {
   const { ValidationError } = require('../src/errors');
   let amount = 1;
   const client = new PaymentClient({ request: async () => { throw new ValidationError('pending', { statusCode: 400, response: { code: 'AWAITING_ACTION', data: { splitPaymentId: 'split-1', totalAmount: amount } } }); } });
-  const request = new SplitPaymentRequest('1', 'TRY', 'owner').addCardLeg('card-1', '1');
+  const request = completeOrder(new SplitPaymentRequest('1', 'TRY', 'owner'), '1').addCardLeg('card-1', '1');
   await assert.rejects(client.createSplitPayment(request, 'stable-operation-key'));
   amount = '1';
   assert.equal((await client.createSplitPayment(request, 'stable-operation-key')).data.totalAmount, '1');

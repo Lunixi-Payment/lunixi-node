@@ -49,9 +49,13 @@ const PaymentLinkEnvironment = Object.freeze({
   LIVE: 'LIVE',
 });
 
+/**
+ * Values of a `buyerFields` entry. Payment providers require the buyer, the
+ * identity number and the billing address, so the link page always asks all
+ * five fields: `REQUIRED` is the only value (the gateway answers any other
+ * with 400; leaving a field out means `REQUIRED`).
+ */
 const BuyerFieldRequirement = Object.freeze({
-  HIDDEN: 'HIDDEN',
-  OPTIONAL: 'OPTIONAL',
   REQUIRED: 'REQUIRED',
 });
 
