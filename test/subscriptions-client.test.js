@@ -187,7 +187,10 @@ test('cards.list, setDefault, deactivate and invoice operations', async () => {
 
 test('customers: upsert by externalId and lookup by external id', async () => {
   const { subscriptions, calls } = makeClient(() => jsonResponse(200, { success: true, data: { id: 'cus_1', externalId: 'u-42' } }));
-  await subscriptions.customers.upsert({ externalId: 'u-42', email: 'ada@example.com' }, 'idem-cus-1');
+  await subscriptions.customers.upsert({
+    externalId: 'u-42', name: 'Ada', surname: 'Lovelace', email: 'ada@example.com', gsmNumber: '+905350000000',
+    identityNumber: '11111111111', billingAddress: 'Test Street 1', billingCity: 'Istanbul', billingCountry: 'Turkey', billingZipCode: '34000',
+  }, 'idem-cus-1');
   await subscriptions.customers.getByExternalId('u-42');
   await subscriptions.customers.adjustCredit('cus_1', { amountMinor: '500', currency: 'TRY', type: 'GRANT' });
   assert.equal(calls[0].method, 'PUT');

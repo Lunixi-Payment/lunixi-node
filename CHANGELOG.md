@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.1 — 2026-11-20
+
+- The 2.0.0 release did not reach npm; this version carries the same changes. Test fixture for `customers.upsert` sends the required customer fields.
+
 ## 2.0.0 — 2026-11-20
 
 - **Breaking — order details required.** Every payment endpoint requires the buyer, the billing address and at least one basket item; a `PHYSICAL` item also requires the shipping address (payment providers do not start a payment without them). `createIntent()`, `createMarketplaceIntent()`, `directMethodPayment()`, `createSplitPayment()` / `SplitPaymentRequest.toJSON()`, marketplace card charges and `storeCard()` (buyer and billing address only) throw `ConfigurationError` naming the missing paths before sending. New values `ORDER_DETAILS_REQUIRED_FIELDS`, `BUYER_REQUIRED_FIELDS`, `ADDRESS_REQUIRED_FIELDS`, `BASKET_ITEM_REQUIRED_FIELDS`, `OrderFieldErrorCode` (`payment.order.field_required`, `payment.order.field_invalid`), `OrderFieldReason`, helper `missingOrderDetails(body)`. Checkout intents (`createIntent()`, `createMarketplaceIntent()`) may leave out `buyer.ip`: the Lunixi form takes it from the buyer's browser (`CHECKOUT_INTENT_BUYER_OPTIONAL_FIELDS`, `missingOrderDetails(body, { checkoutIntent: true })`).
