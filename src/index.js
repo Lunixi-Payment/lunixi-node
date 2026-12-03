@@ -14,6 +14,7 @@ const bankTransferValues = require('./payment/bank-transfer-values');
 const promissoryNoteValues = require('./payment/promissory-note-values');
 const splitPaymentValues = require('./payment/split-payment-values');
 const routingPinValues = require('./payment/routing-pin-values');
+const refundToWalletValues = require('./payment/refund-to-wallet-values');
 const { PaymentConnectionsClient } = require('./payment/payment-connections-client');
 const orderDetailsValues = require('./payment/order-details-values');
 const { SplitPaymentRequest } = require('./payment/split-payment-request');
@@ -21,8 +22,11 @@ const { ReferenceClient } = require('./reference/reference-client');
 const { InsuranceItemCategory, ProductCategory } = require('./payment/basket-item-values');
 const { FraudClient } = require('./fraud/fraud-client');
 const UK_CLAIM_VALUES = require('./fraud/uk-claim-values');
-const { WalletClient } = require('./wallet/wallet-client');
+const { WalletClient, WalletCustomerSessions } = require('./wallet/wallet-client');
+const { WalletPortalClient } = require('./wallet/wallet-portal-client');
+const { InMemoryWalletCustomerTokenStore } = require('./wallet/wallet-customer-tokens');
 const walletValues = require('./wallet/wallet-values');
+const walletPortalValues = require('./wallet/wallet-portal-values');
 const { BankConnectClient } = require('./bank-connect/bank-connect-client');
 const { BankTransferClient, BankFxClient, BankTransferRecipientClient } = require('./bank-connect/bank-transfer-client');
 const { BankPosClient } = require('./bank-connect/bank-pos-client');
@@ -119,6 +123,9 @@ module.exports = {
   PaymentLinkClient,
   FraudClient,
   WalletClient,
+  WalletCustomerSessions,
+  WalletPortalClient,
+  InMemoryWalletCustomerTokenStore,
   BankConnectClient,
   BankTransferClient,
   BankFxClient,
@@ -215,6 +222,12 @@ module.exports = {
   SPLIT_PAYMENT_LEG_FIELDS: splitPaymentValues.SPLIT_PAYMENT_LEG_FIELDS,
   SPLIT_LEG_BLOCK_FIELDS: splitPaymentValues.SPLIT_LEG_BLOCK_FIELDS,
   SPLIT_MAX_LEGS: splitPaymentValues.SPLIT_MAX_LEGS,
+  REFUND_TO_WALLET_FIELDS: refundToWalletValues.REFUND_TO_WALLET_FIELDS,
+  REFUND_TO_WALLET_ELIGIBILITY_FIELDS: refundToWalletValues.REFUND_TO_WALLET_ELIGIBILITY_FIELDS,
+  RefundToWalletMatchStrength: refundToWalletValues.RefundToWalletMatchStrength,
+  RefundToWalletMatchedBy: refundToWalletValues.RefundToWalletMatchedBy,
+  RefundToWalletEligibilityReason: refundToWalletValues.RefundToWalletEligibilityReason,
+  WALLET_PARTIAL_REFUND_UNSUPPORTED: refundToWalletValues.WALLET_PARTIAL_REFUND_UNSUPPORTED,
   RoutingPinMode: routingPinValues.RoutingPinMode,
   RoutingPinOutcome: routingPinValues.RoutingPinOutcome,
   RoutingPinReason: routingPinValues.RoutingPinReason,
@@ -249,7 +262,21 @@ module.exports = {
   WalletQrImageFormat: walletValues.WalletQrImageFormat,
   WalletBulkTargetType: walletValues.WalletBulkTargetType,
   WalletCorporateAccountStatus: walletValues.WalletCorporateAccountStatus,
+  WalletCustomerSessionRevokeReason: walletValues.WalletCustomerSessionRevokeReason,
+  WalletCustomerSessionDeliveryChannel: walletValues.WalletCustomerSessionDeliveryChannel,
+  WalletCustomerSessionOtpPurpose: walletValues.WalletCustomerSessionOtpPurpose,
+  WalletCustomerEnrollmentStatus: walletValues.WalletCustomerEnrollmentStatus,
+  WalletCustomerIdentityStatus: walletValues.WalletCustomerIdentityStatus,
+  WalletCustomerAttachStatus: walletValues.WalletCustomerAttachStatus,
+  WalletCustomerSessionErrorCode: walletValues.WalletCustomerSessionErrorCode,
+  WALLET_CUSTOMER_PASSWORD_POLICY_CODES: walletValues.WALLET_CUSTOMER_PASSWORD_POLICY_CODES,
   WALLET_ROUTES: walletValues.WALLET_ROUTES,
+  WALLET_CLIENT_INSTANCE_ID_PATTERN: walletValues.WALLET_CLIENT_INSTANCE_ID_PATTERN,
+  WALLET_CLIENT_LABEL_PATTERN: walletValues.WALLET_CLIENT_LABEL_PATTERN,
+  WALLET_LOCALE_PATTERN: walletValues.WALLET_LOCALE_PATTERN,
+  WALLET_SESSION_CODE_PATTERN: walletValues.WALLET_SESSION_CODE_PATTERN,
+  WALLET_CUSTOMER_CONTACT_FIELDS: walletValues.WALLET_CUSTOMER_CONTACT_FIELDS,
+  WALLET_PORTAL_ROUTES: walletPortalValues.WALLET_PORTAL_ROUTES,
   BankConnectionStatus: bankConnectValues.BankConnectionStatus,
   BankAccountStatus: bankConnectValues.BankAccountStatus,
   BankTransactionDirection: bankConnectValues.BankTransactionDirection,

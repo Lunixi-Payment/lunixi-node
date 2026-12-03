@@ -43,8 +43,8 @@ function validateMoneyFields(value, { response = false } = {}) {
 }
 module.exports = { minor, decimalToMinor, validateMoneyFields };
 
-/** Only the declared fiat API families use this signed-64 domain. */
-function isFiatRoute(path) { return /^\/api\/v1\/(payments|wallet|insurance|bank-connect|fraud)(?:[/?]|$)/.test(path); }
+/** Only the declared fiat API families use this signed-64 domain (the wallet portal routes included). */
+function isFiatRoute(path) { return /^\/api\/(?:v1\/(payments|wallet|insurance|bank-connect|fraud)|portal\/v1\/wallet)(?:[/?]|$)/.test(path); }
 module.exports.isFiatRoute = isFiatRoute;
 
 /** Optional capture/refund amount is omitted, never JSON null. Other nullable DTO fields are unaffected. */

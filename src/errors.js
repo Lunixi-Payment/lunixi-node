@@ -115,7 +115,73 @@ class PhysicalPosVoidAfterSettlementError extends ApiError {
 }
 PhysicalPosVoidAfterSettlementError.CODE = 'physical_pos.payment.void_after_settlement';
 
+/**
+ * Wallet customer session (merchant-vouched, `/api/v1/wallet/customer-sessions`
+ * and the portal calls made with its tokens). `sessionEnded` is true when the
+ * session can no longer be used and the customer has to start a new one
+ * (`customerSessions.start`); through `client.wallet.portal()` the stored
+ * tokens of `customerKey` are already deleted then.
+ */
+class WalletCustomerSessionError extends ApiError {
+  constructor(message, options = {}) {
+    super(message, options);
+    this.sessionEnded = Boolean(options.sessionEnded);
+    this.customerKey = options.customerKey ?? null;
+  }
+}
+
+/**
+ * 401 `AUTH_SESSION_BINDING_MISMATCH` (the request was signed by another key or
+ * tenant than the one that opened the session) or `AUTH_SESSION_BINDING_REQUIRED`
+ * (a bound session refreshed through the portal). The session is not burned;
+ * the request was made with the wrong key.
+ */
+class WalletCustomerSessionBindingError extends WalletCustomerSessionError {}
+
+/**
+ * 401 `AUTH_REFRESH_REUSED`: a refresh token that was already rotated was sent
+ * again. The gateway has revoked the whole session; start a new one.
+ */
+class WalletCustomerRefreshReusedError extends WalletCustomerSessionError {}
+
+/**
+ * The session can no longer be used: expired, revoked, refresh token invalid,
+ * re-authentication required, or no session is stored for the customer
+ * (`statusCode` 0). Start a new session.
+ */
+class WalletCustomerSessionExpiredError extends WalletCustomerSessionError {}
+
+/**
+ * 503 `WALLET_CUSTOMER_SESSION_NOT_ISSUED`: the code was accepted and consumed
+ * but no session was opened. Do not retry the completion; start a new session.
+ */
+class WalletCustomerSessionNotIssuedError extends ServiceUnavailableError {}
+WalletCustomerSessionNotIssuedError.CODE = 'WALLET_CUSTOMER_SESSION_NOT_ISSUED';
+
+/**
+ * 503 `WALLET_CUSTOMER_REVOKE_INCOMPLETE`: the revocation was recorded but
+ * closing the access did not finish. Send the same `revoke()` again (it is
+ * idempotent: an already revoked installation answers 200).
+ */
+class WalletCustomerRevokeIncompleteError extends ServiceUnavailableError {}
+WalletCustomerRevokeIncompleteError.CODE = 'WALLET_CUSTOMER_REVOKE_INCOMPLETE';
+
+/**
+ * 502 `AUTH_UPSTREAM_ERROR` (customer session routes only): the identity
+ * service answered with a code the gateway does not map. Not retryable as is;
+ * the session record is kept.
+ */
+class WalletCustomerUpstreamError extends WalletCustomerSessionError {}
+WalletCustomerUpstreamError.CODE = 'AUTH_UPSTREAM_ERROR';
+
 module.exports = {
+  WalletCustomerSessionError,
+  WalletCustomerSessionBindingError,
+  WalletCustomerRefreshReusedError,
+  WalletCustomerSessionExpiredError,
+  WalletCustomerSessionNotIssuedError,
+  WalletCustomerRevokeIncompleteError,
+  WalletCustomerUpstreamError,
   PhysicalPosCardDataRejectedError,
   PhysicalPosVoidAfterSettlementError,
   PhysicalPosRateLimitError,

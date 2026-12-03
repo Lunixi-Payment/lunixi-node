@@ -42,6 +42,16 @@ class ApiClient {
    * `retry: false` sends the request once (no retry after a network error or a
    * 5xx); the caller runs its own attempts. The 401 re-authentication still
    * happens. Default: retries as configured (`maxRetries`).
+   *
+   * `bearer` sends that token as `Authorization: Bearer` instead of the
+   * merchant access token (the wallet customer session of the portal routes,
+   * which also carry the signature: pass `stepUp: true`). With `bearer` a 401
+   * is returned to the caller, never answered by minting a merchant token.
+   *
+   * `reauth: false` turns the 401 re-authentication off: the 401 is thrown at
+   * once (routes where a 401 is a verdict on the request, not on the token).
+   *
+   * `endUserIp` is sent as `X-Lunixi-End-User-Ip` (a signal only; not signed).
    */
   async request(method, path, body = null, options = {}) {
     const upperMethod = method.toUpperCase();
@@ -57,10 +67,11 @@ class ApiClient {
     let reAuthed = false;
 
     for (let attempt = 1; ; attempt += 1) {
-      const headers = await this.buildHeaders(upperMethod, signedPath, rawBody, Boolean(options.stepUp), idempotencyKey, accept);
+      const headers = await this.buildHeaders(upperMethod, signedPath, rawBody, Boolean(options.stepUp), idempotencyKey, accept, options.bearer);
       // Analyst identity on endpoints that record a person's action (sent only
       // when the caller passes it; validated by the operation that needs it).
       if (typeof options.actorId === 'string' && options.actorId !== '') headers['X-Actor-Id'] = options.actorId;
+      if (typeof options.endUserIp === 'string' && options.endUserIp !== '') headers['X-Lunixi-End-User-Ip'] = options.endUserIp;
 
       let response;
       try {
@@ -85,7 +96,7 @@ class ApiClient {
         return result;
       }
 
-      if (response.status === 401 && !reAuthed) {
+      if (response.status === 401 && !reAuthed && !options.bearer && options.reauth !== false) {
         this.tokenManager.invalidate();
         reAuthed = true;
         continue;
@@ -100,11 +111,12 @@ class ApiClient {
     }
   }
 
-  async buildHeaders(method, signedPath, rawBody, stepUp, idempotencyKey, accept = JSON_ACCEPT) {
+  async buildHeaders(method, signedPath, rawBody, stepUp, idempotencyKey, accept = JSON_ACCEPT, bearer = null) {
+    const token = typeof bearer === 'string' && bearer !== '' ? bearer : await this.tokenManager.getToken();
     const headers = {
       Accept: accept,
       'User-Agent': this.config.userAgent,
-      Authorization: `Bearer ${await this.tokenManager.getToken()}`,
+      Authorization: `Bearer ${token}`,
     };
     if (rawBody !== null) headers['Content-Type'] = 'application/json';
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;

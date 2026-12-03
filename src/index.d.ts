@@ -32,6 +32,12 @@ export interface RequestOptions {
   query?: Record<string, string | number | boolean | null | undefined>;
   /** `false` = one attempt only (no retry after a network error or a 5xx). Default: `maxRetries`. */
   retry?: boolean;
+  /** Sent as `Authorization: Bearer` instead of the merchant token (wallet customer session); a 401 is not re-authenticated. */
+  bearer?: string;
+  /** `false` = a 401 is thrown at once instead of minting a new merchant token and re-sending. */
+  reauth?: boolean;
+  /** Sent as `X-Lunixi-End-User-Ip` (a signal only; not signed). */
+  endUserIp?: string;
 }
 
 export interface BinaryResponse {
@@ -687,6 +693,8 @@ export class DirectMethodPaymentRequest {
   withCard(card: CardDetails | CardDetailsFields): this;
   /** Card only. `quoteToken` binds the charge to a quote; the system adds the installment fee. */
   withInstallment(value: number, quoteToken?: string | null): this;
+  /** Card only. Attach a query selection and the approved reward amount; new-card 2D sale only. */
+  withCardRewardSelection(selectionId: string, amountMinor: string): this;
   /** Card only. `true`: 3D Secure; the response carries a `REDIRECT` action. */
   withForce3D(value: boolean): this;
   /** Attach a query selection and the approved reward amount; new-card 2D sale only. */
@@ -1862,6 +1870,10 @@ export class PaymentClient {
   createMarketplaceIntent(request: JsonObject, idempotencyKey?: string | null): Promise<CheckoutIntent | CheckoutIntentEnvelope>;
   capture(intentId: string, amount?: string, idempotencyKey?: string | null): Promise<JsonObject>;
   refund(intentId: string, amount?: string, reason?: string | null, idempotencyKey?: string | null): Promise<JsonObject>;
+  /** Refund of a captured LIVE payment to the buyer's wallet (`payment:refund-to-wallet`); the key is required. Falls back to the card when no wallet user is found. */
+  refundToWallet(intentId: string, request: RefundToWalletRequest, idempotencyKey: string): Promise<JsonObject>;
+  /** Read-only: whether a refund to the wallet can be offered (nothing moves; the default destination stays the card). */
+  refundToWalletEligibility(intentId: string, request?: RefundToWalletEligibilityRequest): Promise<{ data: RefundToWalletEligibility } & JsonObject>;
   void(intentId: string, idempotencyKey?: string | null): Promise<JsonObject>;
   /**
    * `POST /payments/direct/payment`, also the only server-side card charge
@@ -2534,6 +2546,34 @@ export class ServiceUnavailableError extends ApiError {
 }
 
 /**
+ * Wallet customer session error. `sessionEnded`: the session can no longer be
+ * used (start a new one); through `client.wallet.portal()` the stored tokens of
+ * `customerKey` are already deleted.
+ */
+export class WalletCustomerSessionError extends ApiError {
+  readonly sessionEnded: boolean;
+  readonly customerKey: string | null;
+}
+/** 401 `AUTH_SESSION_BINDING_MISMATCH` / `AUTH_SESSION_BINDING_REQUIRED`: signed by another key than the one that opened the session. */
+export class WalletCustomerSessionBindingError extends WalletCustomerSessionError {}
+/** 401 `AUTH_REFRESH_REUSED`: a rotated refresh token was sent again; the session is revoked. */
+export class WalletCustomerRefreshReusedError extends WalletCustomerSessionError {}
+/** Expired, revoked or missing session (`statusCode` 0 when none is stored). */
+export class WalletCustomerSessionExpiredError extends WalletCustomerSessionError {}
+/** 503 `WALLET_CUSTOMER_SESSION_NOT_ISSUED`: the code was consumed, no session opened. Start again; do not retry. */
+export class WalletCustomerSessionNotIssuedError extends ServiceUnavailableError {
+  static readonly CODE: 'WALLET_CUSTOMER_SESSION_NOT_ISSUED';
+}
+/** 503 `WALLET_CUSTOMER_REVOKE_INCOMPLETE`: the revocation was recorded but not finished; send the same `revoke()` again. */
+export class WalletCustomerRevokeIncompleteError extends ServiceUnavailableError {
+  static readonly CODE: 'WALLET_CUSTOMER_REVOKE_INCOMPLETE';
+}
+/** 502 `AUTH_UPSTREAM_ERROR` (customer session routes): unmapped identity-service answer; not retryable as is. */
+export class WalletCustomerUpstreamError extends WalletCustomerSessionError {
+  static readonly CODE: 'AUTH_UPSTREAM_ERROR';
+}
+
+/**
  * Physical POS — `physical_pos.payment.card_data_rejected`. `field` is the
  * path only (never the value). `statusCode` 0 = refused by the SDK before sending.
  */
@@ -2864,13 +2904,28 @@ export type WalletBulkTargetTypeValue = (typeof WalletBulkTargetType)[keyof type
 export const WalletCorporateAccountStatus: { readonly ACTIVE: 'ACTIVE'; readonly ARCHIVED: 'ARCHIVED' };
 export type WalletCorporateAccountStatusValue = (typeof WalletCorporateAccountStatus)[keyof typeof WalletCorporateAccountStatus];
 
+/** A per-field check of a route (pattern, string length, value set, integer range, list). */
+export interface WalletFieldRule {
+  readonly pattern?: RegExp;
+  readonly min?: number;
+  readonly max?: number;
+  readonly trim?: boolean;
+  readonly oneOf?: readonly string[];
+  readonly int?: { readonly min?: number; readonly max?: number };
+  readonly list?: { readonly max?: number; readonly pattern?: RegExp };
+}
 export interface WalletRoute {
-  readonly method: 'GET' | 'POST' | 'PUT';
+  readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   readonly path: string;
+  /** The gateway rejects the call without an `Idempotency-Key`. */
   readonly idempotencyKey: boolean;
+  /** The gateway also takes an `Idempotency-Key` (sent only when given). */
+  readonly idempotencyKeyOptional?: boolean;
   readonly required?: readonly string[];
   readonly optional?: readonly string[];
   readonly query?: readonly string[];
+  readonly requiredQuery?: readonly string[];
+  readonly rules?: Readonly<Record<string, WalletFieldRule>>;
   readonly binary?: boolean;
 }
 /** Every route the wallet client calls, with the gateway's field and Idempotency-Key rules. */
@@ -2901,6 +2956,16 @@ export interface WalletCreateEndUserRequest {
   displayName?: string;
   corporateAccountId?: string;
   defaultCurrency?: string;
+  /**
+   * Pins the address the customer session code goes to (it cannot be changed
+   * through the API later; another e-mail is 409 `WALLET_CUSTOMER_CONTACT_PINNED`).
+   * Requires `externalCustomerId` and `accountType: 'PERSONAL'`.
+   */
+  customerContact?: WalletCustomerContact;
+}
+export interface WalletCustomerContact {
+  /** At most 160 characters. */
+  email: string;
 }
 export interface WalletEndUserFilters extends WalletPageFilters {
   programId?: string;
@@ -3183,6 +3248,361 @@ export class WalletBulkPayouts {
   retryFailed(batchId: string): Promise<JsonObject>;
 }
 
+// ── Wallet customer session (merchant-vouched) + portal ──────────────────────
+
+export const WalletCustomerSessionRevokeReason: {
+  readonly USER_DELETED: 'USER_DELETED';
+  readonly WALLET_DETACHED: 'WALLET_DETACHED';
+  readonly CREDENTIALS_CHANGED: 'CREDENTIALS_CHANGED';
+};
+export type WalletCustomerSessionRevokeReasonValue = (typeof WalletCustomerSessionRevokeReason)[keyof typeof WalletCustomerSessionRevokeReason];
+export const WalletCustomerSessionDeliveryChannel: { readonly EMAIL: 'EMAIL'; readonly SMS: 'SMS' };
+export type WalletCustomerSessionDeliveryChannelValue = (typeof WalletCustomerSessionDeliveryChannel)[keyof typeof WalletCustomerSessionDeliveryChannel];
+export const WalletCustomerSessionOtpPurpose: { readonly MERCHANT_LOGIN: 'MERCHANT_LOGIN'; readonly LOGIN: 'LOGIN'; readonly DEVICE_VERIFY: 'DEVICE_VERIFY' };
+export type WalletCustomerSessionOtpPurposeValue = (typeof WalletCustomerSessionOtpPurpose)[keyof typeof WalletCustomerSessionOtpPurpose];
+export const WalletCustomerEnrollmentStatus: { readonly CREATED: 'CREATED'; readonly ALREADY_ENROLLED: 'ALREADY_ENROLLED'; readonly LINKED_EXISTING: 'LINKED_EXISTING' };
+export type WalletCustomerEnrollmentStatusValue = (typeof WalletCustomerEnrollmentStatus)[keyof typeof WalletCustomerEnrollmentStatus];
+export const WalletCustomerIdentityStatus: { readonly PENDING_ACTIVATION: 'PENDING_ACTIVATION'; readonly ACTIVE: 'ACTIVE' };
+export type WalletCustomerIdentityStatusValue = (typeof WalletCustomerIdentityStatus)[keyof typeof WalletCustomerIdentityStatus];
+export const WalletCustomerAttachStatus: { readonly ATTACHED: 'ATTACHED'; readonly ALREADY_ATTACHED: 'ALREADY_ATTACHED' };
+export type WalletCustomerAttachStatusValue = (typeof WalletCustomerAttachStatus)[keyof typeof WalletCustomerAttachStatus];
+/** The codes the gateway really returns on the customer session routes and portal calls. */
+export const WalletCustomerSessionErrorCode: {
+  readonly PERMISSION_FORBIDDEN: 'auth.permission.forbidden';
+  readonly RATE_LIMIT_EXCEEDED: 'RATE_LIMIT_EXCEEDED';
+  readonly NOT_FOUND: 'WALLET_NOT_FOUND';
+  readonly CONTACT_PINNED: 'WALLET_CUSTOMER_CONTACT_PINNED';
+  readonly CONTACT_CONFLICT: 'WALLET_CUSTOMER_CONTACT_CONFLICT';
+  readonly ENDUSER_ATTACH_MISMATCH: 'WALLET_ENDUSER_ATTACH_MISMATCH';
+  readonly ATTACH_UNCONFIRMED: 'WALLET_CUSTOMER_ATTACH_UNCONFIRMED';
+  readonly NOT_ENROLLED: 'WALLET_CUSTOMER_NOT_ENROLLED';
+  readonly STATE_INVALID: 'WALLET_STATE_INVALID';
+  readonly STORE_NAME_UNAVAILABLE: 'WALLET_STORE_NAME_UNAVAILABLE';
+  readonly SESSION_NOT_ISSUED: 'WALLET_CUSTOMER_SESSION_NOT_ISSUED';
+  readonly REVOKE_INCOMPLETE: 'WALLET_CUSTOMER_REVOKE_INCOMPLETE';
+  readonly SESSION_BINDING_MISMATCH: 'AUTH_SESSION_BINDING_MISMATCH';
+  readonly SESSION_BINDING_REQUIRED: 'AUTH_SESSION_BINDING_REQUIRED';
+  readonly REFRESH_REUSED: 'AUTH_REFRESH_REUSED';
+  readonly REFRESH_INVALID: 'AUTH_REFRESH_INVALID';
+  readonly REFRESH_IN_PROGRESS: 'AUTH_REFRESH_IN_PROGRESS';
+  readonly SESSION_EXPIRED: 'AUTH_SESSION_EXPIRED';
+  readonly CUSTOMER_SESSION_INVALID: 'AUTH_CUSTOMER_SESSION_INVALID';
+  readonly CUSTOMER_REAUTH_REQUIRED: 'AUTH_CUSTOMER_REAUTH_REQUIRED';
+  readonly DEVICE_REVERIFY_REQUIRED: 'AUTH_DEVICE_REVERIFY_REQUIRED';
+  readonly MERCHANT_SESSION_INPUT_INVALID: 'AUTH_MERCHANT_SESSION_INPUT_INVALID';
+  readonly MERCHANT_SESSION_UNAVAILABLE: 'AUTH_MERCHANT_SESSION_UNAVAILABLE';
+  readonly MERCHANT_SESSION_RATE_LIMITED: 'AUTH_MERCHANT_SESSION_RATE_LIMITED';
+  readonly MERCHANT_SESSION_PASSWORD_NOT_EXPECTED: 'AUTH_MERCHANT_SESSION_PASSWORD_NOT_EXPECTED';
+  readonly MERCHANT_REVOKE_REASON_INVALID: 'AUTH_MERCHANT_REVOKE_REASON_INVALID';
+  readonly CUSTOMER_PHONE_INVALID: 'AUTH_CUSTOMER_PHONE_INVALID';
+  readonly CUSTOMER_EMAIL_REQUIRED: 'AUTH_CUSTOMER_EMAIL_REQUIRED';
+  readonly CUSTOMER_PASSWORD_REQUIRED: 'AUTH_CUSTOMER_PASSWORD_REQUIRED';
+  readonly CUSTOMER_PASSWORD_EXPIRED: 'AUTH_CUSTOMER_PASSWORD_EXPIRED';
+  readonly CUSTOMER_OTP_DESTINATION_NOT_VERIFIED: 'AUTH_CUSTOMER_OTP_DESTINATION_NOT_VERIFIED';
+  readonly INVALID_CREDENTIALS: 'AUTH_INVALID_CREDENTIALS';
+  readonly CREDENTIAL_BINDING_MISMATCH: 'AUTH_CREDENTIAL_BINDING_MISMATCH';
+  readonly ACCOUNT_NOT_ACTIVE: 'AUTH_ACCOUNT_NOT_ACTIVE';
+  readonly ACCOUNT_LOCKED: 'AUTH_ACCOUNT_LOCKED';
+  readonly CONTACT_SYNC_PENDING: 'AUTH_CONTACT_SYNC_PENDING';
+  readonly OTP_INVALID: 'AUTH_OTP_INVALID';
+  readonly OTP_INVALID_INPUT: 'AUTH_OTP_INVALID_INPUT';
+  readonly OTP_VERIFY_FAILED: 'AUTH_OTP_VERIFY_FAILED';
+  readonly OTP_EXPIRED: 'AUTH_OTP_EXPIRED';
+  readonly OTP_NOT_PENDING: 'AUTH_OTP_NOT_PENDING';
+  readonly OTP_FRESH_START_REQUIRED: 'AUTH_OTP_FRESH_START_REQUIRED';
+  readonly OTP_RESEND_THROTTLED: 'AUTH_OTP_RESEND_THROTTLED';
+  readonly OTP_ACCOUNT_LOCKED: 'AUTH_OTP_ACCOUNT_LOCKED';
+  readonly OTP_ACCOUNT_UNAVAILABLE: 'AUTH_OTP_ACCOUNT_UNAVAILABLE';
+  readonly OTP_DEVICE_UNAVAILABLE: 'AUTH_OTP_DEVICE_UNAVAILABLE';
+  readonly OTP_CHANNEL_UNAVAILABLE: 'AUTH_OTP_CHANNEL_UNAVAILABLE';
+  readonly SERVICE_UNAVAILABLE: 'AUTH_SERVICE_UNAVAILABLE';
+  readonly INTERNAL_ERROR: 'AUTH_INTERNAL_ERROR';
+  readonly UPSTREAM_ERROR: 'AUTH_UPSTREAM_ERROR';
+  readonly CONTACT_CHANGE_IN_PROGRESS: 'AUTH_CONTACT_CHANGE_IN_PROGRESS';
+  readonly CUSTOMER_IDENTITY_NOT_FOUND: 'AUTH_CUSTOMER_IDENTITY_NOT_FOUND';
+  readonly PHONE_VERIFICATION_BINDING_INVALID: 'AUTH_CUSTOMER_PHONE_VERIFICATION_BINDING_INVALID';
+  readonly PHONE_VERIFICATION_REJECTED: 'AUTH_CUSTOMER_PHONE_VERIFICATION_REJECTED';
+  readonly PHONE_VERIFICATION_UNAVAILABLE: 'AUTH_CUSTOMER_PHONE_VERIFICATION_UNAVAILABLE';
+};
+export type WalletCustomerSessionErrorCodeValue = (typeof WalletCustomerSessionErrorCode)[keyof typeof WalletCustomerSessionErrorCode];
+/** 422 password policy refusals of `complete` (`newPassword`); the code is not consumed. */
+export const WALLET_CUSTOMER_PASSWORD_POLICY_CODES: readonly string[];
+
+/** `^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$` — the plugin installation id. */
+export const WALLET_CLIENT_INSTANCE_ID_PATTERN: RegExp;
+/** 2-64 characters, starts with a letter or digit, no `< > { } "` or line break. */
+export const WALLET_CLIENT_LABEL_PATTERN: RegExp;
+/** `tr`, `en-GB`, … */
+export const WALLET_LOCALE_PATTERN: RegExp;
+/** 4-10 digits. */
+export const WALLET_SESSION_CODE_PATTERN: RegExp;
+export const WALLET_CUSTOMER_CONTACT_FIELDS: readonly ['email'];
+/** The portal routes `client.wallet.portal()` calls, with their field rules. */
+export const WALLET_PORTAL_ROUTES: Readonly<Record<string, WalletRoute & { readonly idempotencyKeyPattern?: RegExp; readonly passThrough?: readonly string[] }>>;
+
+/** The customer the session is for: your program, your customer id, your installation. */
+export interface WalletCustomerSessionTarget {
+  programId: string;
+  /** Your customer id (the end user's `externalCustomerId`), at most 128 characters. */
+  externalCustomerId: string;
+  /** Your installation id, stable per installation: `WALLET_CLIENT_INSTANCE_ID_PATTERN`. */
+  clientInstanceId: string;
+}
+export interface WalletCustomerSessionStartRequest extends WalletCustomerSessionTarget {
+  /** The device name the customer sees, e.g. `Mağaza: example.com` (`WALLET_CLIENT_LABEL_PATTERN`). */
+  clientLabel: string;
+  /** `tr`, `en-GB`, … */
+  locale: string;
+  /**
+   * The wallet password: required when the customer is ACTIVE (signing in again,
+   * or an enrollment that answered `LINKED_EXISTING`); refused while PENDING_ACTIVATION.
+   */
+  password?: string;
+}
+export interface WalletCustomerSessionResendRequest extends WalletCustomerSessionTarget {
+  challengeId: string;
+  locale?: string;
+}
+export interface WalletCustomerSessionCompleteRequest extends WalletCustomerSessionTarget {
+  challengeId: string;
+  /** 4-10 digits. */
+  code: string;
+  /** Required on first activation (`passwordSetupRequired`): the wallet password the customer chooses, 8-256 characters. */
+  newPassword?: string;
+  locale?: string;
+}
+export interface WalletCustomerSessionRevokeRequest extends WalletCustomerSessionTarget {
+  /** Default `WALLET_DETACHED`. */
+  reason?: WalletCustomerSessionRevokeReasonValue;
+}
+export interface WalletCustomerSessionOptions {
+  /** Your customer's IP, sent as `X-Lunixi-End-User-Ip` (a signal only). */
+  endUserIp?: string;
+}
+export interface WalletCustomerSessionChallenge extends JsonObject {
+  challengeId: string;
+  destinationMasked: string;
+  /** Information only: the platform picks the channel. */
+  deliveryChannel: WalletCustomerSessionDeliveryChannelValue | (string & {});
+  expiresAt: string;
+  codeLength: number;
+  resendAvailableAt: string | null;
+  passwordSetupRequired: boolean;
+  otpPurpose: WalletCustomerSessionOtpPurposeValue | (string & {});
+}
+export interface WalletCustomerSessionTokens extends JsonObject {
+  tokenType: 'Bearer';
+  /** `at_cust_…` */
+  accessToken: string;
+  /** `at_custr_…` — single use: every refresh returns a new one. */
+  refreshToken: string;
+  sessionId: string;
+  /** Seconds the access token lives. */
+  expiresIn: number;
+  /** Epoch seconds. */
+  refreshExpiresAt: number;
+}
+export interface WalletCustomerSessionCompleted extends WalletCustomerSessionTokens {
+  authenticated: true;
+  activated: boolean;
+  customer: { status: string; phoneVerified: boolean; emailVerified: boolean };
+}
+
+/** `client.wallet.customerSessions` — permissions `wallet:customer-session:create` and `wallet:enduser:read` (else 403 `auth.permission.forbidden`). */
+export class WalletCustomerSessions {
+  start(request: WalletCustomerSessionStartRequest, idempotencyKey: string, options?: WalletCustomerSessionOptions): Promise<WalletCustomerSessionChallenge>;
+  resend(request: WalletCustomerSessionResendRequest, idempotencyKey?: string, options?: WalletCustomerSessionOptions): Promise<WalletCustomerSessionChallenge>;
+  /** Sent once (never retried). 503 → `WalletCustomerSessionNotIssuedError`: start again. */
+  complete(request: WalletCustomerSessionCompleteRequest, idempotencyKey?: string, options?: WalletCustomerSessionOptions): Promise<WalletCustomerSessionCompleted>;
+  /** Sent once. Prefer `client.wallet.portal()`, which refreshes one at a time per customer. */
+  refresh(refreshToken: string, options?: WalletCustomerSessionOptions): Promise<WalletCustomerSessionTokens>;
+  /** Idempotent. 503 → `WalletCustomerRevokeIncompleteError`: send the same call again. */
+  revoke(request: WalletCustomerSessionRevokeRequest, options?: WalletCustomerSessionOptions): Promise<{ revoked: true } & JsonObject>;
+}
+
+/** What the token store keeps per customer. Encrypt the tokens at rest. */
+export interface WalletCustomerSessionRecord {
+  accessToken: string;
+  refreshToken: string;
+  sessionId: string | null;
+  /** Access token expiry, epoch seconds. */
+  expiresAt: number;
+  /** Refresh token expiry, epoch seconds. */
+  refreshExpiresAt: number;
+}
+/**
+ * Where `client.wallet.portal()` keeps the customer's tokens. Implement
+ * `withLock` when several processes share the store: a refresh token sent
+ * twice revokes the session (`AUTH_REFRESH_REUSED`).
+ */
+export interface WalletCustomerTokenStore {
+  get(customerKey: string): WalletCustomerSessionRecord | null | Promise<WalletCustomerSessionRecord | null>;
+  set(customerKey: string, record: WalletCustomerSessionRecord): void | Promise<void>;
+  delete(customerKey: string): void | Promise<void>;
+  withLock?<T>(customerKey: string, work: () => Promise<T>): Promise<T>;
+}
+/** Process-local store (tests, a single process). Not persistent, not encrypted. */
+export class InMemoryWalletCustomerTokenStore implements WalletCustomerTokenStore {
+  get(customerKey: string): WalletCustomerSessionRecord | null;
+  set(customerKey: string, record: WalletCustomerSessionRecord): void;
+  delete(customerKey: string): void;
+}
+export interface WalletPortalOptions {
+  /** Names the customer in `tokenStore`, e.g. `${programId}:${externalCustomerId}` (at most 512 characters). */
+  customerKey: string;
+  tokenStore: WalletCustomerTokenStore;
+  /** Refresh when the access token expires within this many seconds (0-600, default 30). */
+  refreshSkewSeconds?: number;
+  /** The customer's IP (IPv4 or IPv6), sent on every portal call as `X-Lunixi-End-User-Ip` (a signal only). */
+  endUserIp?: string;
+}
+
+export interface WalletPortalOperationFilters extends WalletPageFilters {
+  operationType?: string;
+  createdFrom?: string;
+  createdTo?: string;
+  search?: string;
+  /** Up to 12 statuses; sent comma-separated. */
+  statuses?: string[];
+  walletAccountId?: string;
+  status?: string;
+}
+export interface WalletPortalCardTopupRequest {
+  creditWalletAccountId: string;
+  amount: WalletAmount;
+  currency: string;
+  fundingCardId?: string;
+  returnUrl?: string;
+  buyer?: JsonObject;
+  billingAddress?: JsonObject;
+  shippingAddress?: JsonObject;
+}
+export interface WalletPortalW2WQuoteRequest {
+  sourceWalletAccountId: string;
+  amount: WalletAmount;
+  currency: string;
+  easyAddressResolutionId?: string;
+  destinationWalletNo?: string;
+  destinationPhone?: string;
+  paymentPurpose?: string;
+}
+export interface WalletPortalW2WInitiateRequest extends WalletPortalW2WQuoteRequest {
+  scheduleVersionId?: string;
+  locale?: string;
+}
+export interface WalletPortalCompleteRequest {
+  integrityHash: string;
+  nonce: string;
+  otpCode?: string;
+  /** From `verifyOperationStepUp()` when the operation asked for a step-up. */
+  trustedActionToken?: string;
+}
+export interface WalletPortalQrPayRequest {
+  payload: string;
+  sourceWalletAccountId: string;
+  /** Static QR only. */
+  amount?: WalletAmount;
+  locale?: string;
+}
+export interface WalletPortalQrPayCompleteRequest extends WalletPortalCompleteRequest {
+  operationId: string;
+}
+export interface WalletPortalStepUpStarted extends JsonObject {
+  requiresOtp: boolean;
+  otpPurpose: string;
+  otpChallengeId: string;
+  otpExpiresAt: string;
+  otpCodeLength: number;
+  otpResendAvailableAt?: string | null;
+  destinationMasked: string;
+}
+export interface WalletPortalStepUpVerified extends JsonObject {
+  operationId: string;
+  /** Single use, short-lived. */
+  trustedActionToken: string;
+  expiresAt: string;
+}
+
+/**
+ * The customer's own portal routes with a merchant-vouched session
+ * (`client.wallet.portal(...)`): Bearer access token + your signature.
+ */
+export class WalletPortalClient {
+  readonly customerKey: string;
+  readonly refreshSkewSeconds: number;
+  /** Sent on every call as `X-Lunixi-End-User-Ip`. */
+  readonly endUserIp: string | undefined;
+  saveSession(issued: WalletCustomerSessionTokens): Promise<{ sessionId: string | null; expiresAt: number; refreshExpiresAt: number }>;
+  hasSession(): Promise<boolean>;
+  /** Deletes the stored tokens only (no gateway call). */
+  forgetSession(): Promise<void>;
+  getMe(): Promise<JsonObject>;
+  getBalances(): Promise<JsonObject>;
+  listWallets(): Promise<JsonObject>;
+  getLimits(filters?: { operationType?: string; currency?: string }): Promise<JsonObject>;
+  getKycLevel(): Promise<JsonObject>;
+  listOperations(filters?: WalletPortalOperationFilters): Promise<WalletPage>;
+  iterateOperations(filters?: WalletPortalOperationFilters): AsyncGenerator<JsonObject, void, undefined>;
+  getOperation(operationId: string): Promise<JsonObject>;
+  getOperationReceipt(operationId: string): Promise<JsonObject>;
+  startCardTopup(request: WalletPortalCardTopupRequest, idempotencyKey: string): Promise<JsonObject>;
+  getTopup(operationId: string): Promise<JsonObject>;
+  quoteW2W(request: WalletPortalW2WQuoteRequest): Promise<JsonObject>;
+  initiateW2W(request: WalletPortalW2WInitiateRequest, idempotencyKey: string): Promise<JsonObject>;
+  completeW2W(operationId: string, request: WalletPortalCompleteRequest, idempotencyKey: string): Promise<JsonObject>;
+  /** Wallet password + a code bound to the operation. Key: 8-100 of `[A-Za-z0-9_-]`. */
+  startOperationStepUp(operationId: string, request: { password: string; locale?: string }, idempotencyKey: string): Promise<WalletPortalStepUpStarted>;
+  verifyOperationStepUp(operationId: string, request: { challengeId: string; code: string }): Promise<WalletPortalStepUpVerified>;
+  payQr(request: WalletPortalQrPayRequest, idempotencyKey: string): Promise<JsonObject>;
+  completeQrPay(qrId: string, request: WalletPortalQrPayCompleteRequest, idempotencyKey: string): Promise<JsonObject>;
+  mintPaymentCode(currency: string): Promise<JsonObject>;
+  revokePaymentCode(): Promise<JsonObject>;
+  listLoyaltyPrograms(): Promise<JsonObject>;
+  getLoyaltyBalance(loyaltyProgramId: string, options?: { lotLimit?: number }): Promise<JsonObject>;
+  getLoyaltyHistory(loyaltyProgramId: string, options?: { limit?: number }): Promise<JsonObject>;
+  /** The key (8-128 characters) is sent in the body. */
+  redeemLoyaltyPoints(request: { loyaltyProgramId: string; walletAccountId: string; points: string }, idempotencyKey: string): Promise<JsonObject>;
+  getCashback(options?: { limit?: number }): Promise<JsonObject>;
+  getTier(): Promise<JsonObject>;
+  /** SMS code to the identity's phone; `{ phoneVerified: true, phoneVerifiedAt }` when already verified. Key: 16-64 of `[A-Za-z0-9_-]`. */
+  startPhoneVerification(request?: { locale?: string }, idempotencyKey?: string): Promise<WalletPortalPhoneVerificationStarted>;
+  completePhoneVerification(request: { challengeId: string; code: string }): Promise<{ phoneVerified: true; phoneVerifiedAt: string } & JsonObject>;
+  /** Wallet password + a code to the current address. Key: 16-64 of `[A-Za-z0-9_-]` (required). */
+  startEmailChange(request: { newEmail: string; password: string; locale?: string }, idempotencyKey: string): Promise<WalletPortalEmailChange>;
+  getEmailChange(changeId: string): Promise<WalletPortalEmailChange>;
+  resendEmailChange(changeId: string, request?: { locale?: string }): Promise<WalletPortalEmailChange>;
+  /** The code sent to the current address (6-10 digits); then a code goes to the new address. */
+  verifyCurrentEmailChange(changeId: string, request: { code: string; locale?: string }): Promise<WalletPortalEmailChange>;
+  /** The code sent to the new address. `reauthRequired: true` → the stored tokens are deleted (sign in again). */
+  completeEmailChange(changeId: string, request: { code: string; locale?: string }): Promise<WalletPortalEmailChange>;
+}
+/** A wallet e-mail change request (`/api/portal/v1/wallet/auth/email-change`). */
+export interface WalletPortalEmailChange extends JsonObject {
+  changeId: string;
+  phase: 'CURRENT' | 'NEW' | 'COMPLETED' | 'CANCELLED' | 'EXPIRED' | (string & {});
+  /** The new address, masked. */
+  targetMasked: string;
+  /** Where the code of this phase went (current address in `CURRENT`, new one in `NEW`), masked. */
+  destinationMasked: string;
+  otpChallengeId: string;
+  otpExpiresAt: string;
+  otpCodeLength: number;
+  otpResendAvailableAt: string;
+  expiresAt: string;
+  /** True once `COMPLETED`: the customer's sessions are ended; sign in again. */
+  reauthRequired: boolean;
+}
+export interface WalletPortalPhoneVerificationStarted extends JsonObject {
+  phoneVerified: boolean;
+  phoneVerifiedAt?: string;
+  challengeId?: string;
+  destinationMasked?: string;
+  deliveryChannel?: 'SMS' | (string & {});
+  expiresAt?: string;
+  codeLength?: number;
+  resendAvailableAt?: string | null;
+}
+
 /** Wallet — `client.wallet`. Every call is signed; amounts are minor-unit digit strings. */
 export class WalletClient {
   constructor(api: ApiClient);
@@ -3199,7 +3619,10 @@ export class WalletClient {
   readonly payments: WalletPayments;
   readonly qr: WalletQr;
   readonly bulkPayouts: WalletBulkPayouts;
+  readonly customerSessions: WalletCustomerSessions;
   ping(): Promise<JsonObject>;
+  /** The customer's portal routes with the session stored under `customerKey`. */
+  portal(options: WalletPortalOptions): WalletPortalClient;
 }
 
 // ───────────────────────────── Bank accounts ─────────────────────────────
@@ -7908,3 +8331,48 @@ export class MarketplaceClient {
 
 /** Convert exact decimal text to canonical minor units using the currency exponent. */
 export function decimalToMinor(value: string, currency: string): string;
+
+// ───────────────────────────── Refund to wallet ─────────────────────────────
+
+/** `payments.refundToWallet()` body (only these members; the gateway rejects others). */
+export interface RefundToWalletRequest {
+  /** Positive minor-unit string; omit to refund the remaining refundable amount. */
+  amount?: string;
+  reason?: string;
+  /** Your wallet program; omit when you run a single program. */
+  programId?: string;
+  /** Your own id of the buyer: a STRONG match inside the program (without it only the order's phone is tried, a WEAK match). */
+  customerId?: string;
+}
+/** `payments.refundToWalletEligibility()` body. */
+export interface RefundToWalletEligibilityRequest {
+  customerId?: string;
+  programId?: string;
+}
+export const REFUND_TO_WALLET_FIELDS: readonly ['amount', 'reason', 'programId', 'customerId'];
+export const REFUND_TO_WALLET_ELIGIBILITY_FIELDS: readonly ['customerId', 'programId'];
+export const RefundToWalletMatchStrength: { readonly STRONG: 'STRONG'; readonly WEAK: 'WEAK'; readonly NONE: 'NONE' };
+export type RefundToWalletMatchStrengthValue = (typeof RefundToWalletMatchStrength)[keyof typeof RefundToWalletMatchStrength];
+export const RefundToWalletMatchedBy: { readonly CUSTOMER_ID: 'CUSTOMER_ID'; readonly PHONE: 'PHONE'; readonly NONE: 'NONE' };
+export const RefundToWalletEligibilityReason: {
+  readonly MATCHED: 'MATCHED';
+  readonly NO_CANDIDATE: 'NO_CANDIDATE';
+  readonly NOT_FOUND: 'NOT_FOUND';
+  readonly LOOKUP_UNAVAILABLE: 'LOOKUP_UNAVAILABLE';
+  readonly MARKETPLACE_EXCLUDED: 'MARKETPLACE_EXCLUDED';
+  readonly WALLET_REQUIRES_LIVE_PAYMENT: 'WALLET_REQUIRES_LIVE_PAYMENT';
+};
+/** A payment paid with the wallet is refunded only in full: a partial `refund()` is answered with this code. */
+export const WALLET_PARTIAL_REFUND_UNSUPPORTED: 'payment.refund.wallet_partial_unsupported';
+/** Answer of `refundToWalletEligibility()` (`data`). */
+export interface RefundToWalletEligibility extends JsonObject {
+  /** True only when a wallet user was found; it does not move money. */
+  eligible: boolean;
+  matchedBy: 'CUSTOMER_ID' | 'PHONE' | 'NONE' | (string & {});
+  matchStrength: RefundToWalletMatchStrengthValue | (string & {});
+  /** The candidate wallet holder, masked. */
+  maskedTarget: string;
+  /** Always `CARD`: the refund goes to the card unless `refundToWallet()` is called. */
+  defaultDestination: 'CARD' | (string & {});
+  reason: (typeof RefundToWalletEligibilityReason)[keyof typeof RefundToWalletEligibilityReason] | (string & {});
+}

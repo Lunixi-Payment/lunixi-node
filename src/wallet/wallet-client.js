@@ -1,16 +1,29 @@
 'use strict';
 
-const { minor, validateMoneyFields } = require('../money');
-
 const { ConfigurationError } = require('../errors');
 const {
   WALLET_ROUTES,
   WALLET_AMOUNT_FIELDS,
   WALLET_NESTED_FIELDS,
-  WALLET_IDEMPOTENCY_KEY_MAX,
-  AMOUNT_PATTERN,
+  WALLET_CUSTOMER_CONTACT_FIELDS,
+  WALLET_CUSTOMER_CONTACT_EMAIL_MAX,
+  WalletAccountType,
   WalletQrImageFormat,
 } = require('./wallet-values');
+const {
+  fillPath,
+  pickQuery,
+  applyRules,
+  requireAmount,
+  requireIdempotencyKey,
+  compact,
+  unwrap,
+  toPage,
+  paginate,
+  requireEndUserIp,
+} = require('./wallet-request');
+const { WalletCustomerTokens, toCustomerSessionError } = require('./wallet-customer-tokens');
+const { WalletPortalClient } = require('./wallet-portal-client');
 
 /**
  * Wallet — `/api/v1/wallet/*`, the merchant server-to-server surface of the
@@ -35,11 +48,16 @@ const {
  *
  * Responses are the gateway envelope's `data`, unwrapped. List calls return
  * `{ items, nextCursor, hasMore, raw }`.
+ *
+ * Customer sessions: `customerSessions` opens a merchant-vouched session for an
+ * end user created with `customerContact` (permission
+ * `wallet:customer-session:create`); `portal({ customerKey, tokenStore })`
+ * then calls the customer's own portal routes with that session.
  */
 class WalletClient {
   constructor(api) {
     this.api = api;
-    const call = (route, params, body, idempotencyKey) => invoke(api, route, params, body, idempotencyKey);
+    const call = (route, params, body, idempotencyKey, extra) => invoke(api, route, params, body, idempotencyKey, extra);
     this.programs = new WalletPrograms(call);
     this.endUsers = new WalletEndUsers(call);
     this.wallets = new WalletAccounts(call);
@@ -53,11 +71,37 @@ class WalletClient {
     this.payments = new WalletPayments(call);
     this.qr = new WalletQr(api, call);
     this.bulkPayouts = new WalletBulkPayouts(call);
+    this.customerSessions = new WalletCustomerSessions(call);
+    // One refresher per client: the single-flight lock is per customer across
+    // every portal client this LunixiClient hands out. Not enumerable: it is
+    // state, not a sub-client.
+    Object.defineProperty(this, 'customerTokens', {
+      value: new WalletCustomerTokens(this.customerSessions),
+      enumerable: false,
+    });
   }
 
   /** Checks the key reaches the wallet (signature, product, a `wallet:*:manage` permission). */
   async ping() {
     return unwrap(await invoke(this.api, 'ping'));
+  }
+
+  /**
+   * The customer's own portal routes (`/api/portal/v1/wallet/me/*`) with a
+   * merchant-vouched session. Every call carries `Authorization: Bearer
+   * <accessToken>` and the Ed25519 signature of this client's key (the key
+   * that opened the session).
+   *
+   * `customerKey` names the customer in `tokenStore` (for example
+   * `${programId}:${externalCustomerId}`); `tokenStore` keeps the session
+   * tokens (`get` / `set` / `delete`, encrypted at rest by you). The access
+   * token is refreshed when it is about to expire or the gateway reports it
+   * expired, one refresh at a time per customer. `endUserIp` (the customer's
+   * IP as your server saw it, IPv4 or IPv6) is sent on every portal call as
+   * `X-Lunixi-End-User-Ip`, a signal only (3-D Secure, fraud).
+   */
+  portal({ customerKey, tokenStore, refreshSkewSeconds, endUserIp } = {}) {
+    return new WalletPortalClient(this.api, this.customerTokens, { customerKey, tokenStore, refreshSkewSeconds, endUserIp });
   }
 }
 
@@ -437,16 +481,103 @@ class WalletBulkPayouts {
 }
 
 /**
+ * Merchant-vouched customer session (`/api/v1/wallet/customer-sessions`). The
+ * end user must have been created with `customerContact` (else 409
+ * `WALLET_CUSTOMER_NOT_ENROLLED`). The code goes to that pinned contact over
+ * the channel the platform picks; your signature replaces the password on
+ * first activation, never the code. The key needs
+ * `wallet:customer-session:create` and `wallet:enduser:read`; a missing one is
+ * always 403 `auth.permission.forbidden` (body `required`, `missing`).
+ *
+ * 1. `start()` sends the code and returns `{ challengeId, destinationMasked,
+ *    deliveryChannel, expiresAt, codeLength, resendAvailableAt,
+ *    passwordSetupRequired, otpPurpose }`. An ACTIVE customer sends
+ *    `password` (the wallet password): signing in again, or an end user whose
+ *    enrollment answered `LINKED_EXISTING` (an existing, phone-verified wallet
+ *    identity; the code then goes to that identity's own address).
+ * 2. `complete()` with the code (and `newPassword` when
+ *    `passwordSetupRequired`) returns the tokens. Store them with
+ *    `client.wallet.portal({ customerKey, tokenStore }).saveSession(result)`.
+ * 3. `refresh()` rotates them; `portal()` does it for you, one at a time per
+ *    customer (a reused refresh token revokes the session).
+ * 4. `revoke()` ends this installation's access (user deleted, wallet
+ *    detached, credentials changed) — not on logout.
+ *
+ * `options.endUserIp` is sent as `X-Lunixi-End-User-Ip` (a signal only). All
+ * five calls are sent once — no automatic retry on 5xx/network errors (a code
+ * e-mail must not go out twice, a code or a refresh token must not be burnt) —
+ * and a 401 is a verdict on the request (wrong password, binding), never
+ * answered by re-sending.
+ */
+class WalletCustomerSessions {
+  constructor(call) { this.call = call; }
+
+  /** Sends the code to the pinned contact. The Idempotency-Key is required. */
+  async start(request, idempotencyKey, { endUserIp } = {}) {
+    return unwrap(await sendCustomerSession(this.call, 'startCustomerSession', {}, request, idempotencyKey, { endUserIp, retry: false }));
+  }
+
+  /** Sends the same challenge's code again (`resendAvailableAt` tells when). */
+  async resend(request, idempotencyKey = undefined, { endUserIp } = {}) {
+    return unwrap(await sendCustomerSession(this.call, 'resendCustomerSession', {}, request, idempotencyKey, { endUserIp, retry: false }));
+  }
+
+  /**
+   * Consumes the code. Sent once, never retried by the SDK: the code is
+   * consumed on the first answer. 503 `WALLET_CUSTOMER_SESSION_NOT_ISSUED`
+   * (`WalletCustomerSessionNotIssuedError`) = no session was opened; start again.
+   */
+  async complete(request, idempotencyKey = undefined, { endUserIp } = {}) {
+    return unwrap(await sendCustomerSession(this.call, 'completeCustomerSession', {}, request, idempotencyKey, { endUserIp, retry: false }));
+  }
+
+  /**
+   * Rotates the tokens; signed with the key that opened the session. Sent
+   * once: re-sending a refresh token the gateway already rotated revokes the
+   * session (`WalletCustomerRefreshReusedError`). Prefer `portal()`, which
+   * serialises refreshes per customer.
+   */
+  async refresh(refreshToken, { endUserIp } = {}) {
+    return unwrap(await sendCustomerSession(this.call, 'refreshCustomerSession', {}, { refreshToken }, undefined, { endUserIp, retry: false }));
+  }
+
+  /**
+   * `{ revoked: true }`. `reason`: `WalletCustomerSessionRevokeReason` (default
+   * `WALLET_DETACHED`). Only this installation's device and its sessions are
+   * revoked; the wallet link stays. Idempotent: 503
+   * `WALLET_CUSTOMER_REVOKE_INCOMPLETE` (`WalletCustomerRevokeIncompleteError`)
+   * = send the same call again.
+   */
+  async revoke({ programId, externalCustomerId, clientInstanceId, reason } = {}, { endUserIp } = {}) {
+    const query = compact({ programId, externalCustomerId, clientInstanceId, reason });
+    return unwrap(await sendCustomerSession(this.call, 'revokeCustomerSession', { query }, undefined, undefined, { endUserIp, retry: false }));
+  }
+}
+
+/** A customer session route: no 401 re-authentication; typed session errors. */
+async function sendCustomerSession(call, routeName, params, body, idempotencyKey, extra) {
+  try {
+    return await call(routeName, params, body, idempotencyKey, { ...extra, reauth: false });
+  } catch (error) {
+    throw toCustomerSessionError(error);
+  }
+}
+
+/**
  * Sends one route of `WALLET_ROUTES`, signed. The body and query are checked
  * against the route before anything leaves the process: an unknown field, a
- * missing required field, a non-string amount or a missing Idempotency-Key is
- * a `ConfigurationError`, not a 400 from the gateway.
+ * missing required field, a value a field rule refuses, a non-string amount or
+ * a missing Idempotency-Key is a `ConfigurationError`, not a 400 from the
+ * gateway.
+ *
+ * `extra`: `endUserIp` (sent as `X-Lunixi-End-User-Ip`), `retry: false`,
+ * `reauth: false` (see `ApiClient.request`).
  */
-async function invoke(api, routeName, params = {}, body = undefined, idempotencyKey = undefined) {
+async function invoke(api, routeName, params = {}, body = undefined, idempotencyKey = undefined, extra = {}) {
   const route = WALLET_ROUTES[routeName];
   const path = fillPath(route.path, params);
   const query = params.query ? pickQuery(routeName, route, params.query) : undefined;
-  const hasBody = route.method !== 'GET' && (route.required || route.optional);
+  const hasBody = route.method !== 'GET' && route.method !== 'DELETE' && (route.required || route.optional);
   const payload = hasBody ? checkBody(routeName, route, body ?? {}) : undefined;
   const options = { stepUp: true };
   if (query && Object.keys(query).length > 0) options.query = query;
@@ -454,26 +585,20 @@ async function invoke(api, routeName, params = {}, body = undefined, idempotency
   if (route.idempotencyKey) {
     options.idempotencyKey = requireIdempotencyKey(routeName, idempotencyKey);
   } else if (idempotencyKey !== undefined && idempotencyKey !== null) {
-    throw new ConfigurationError(`${routeName} does not take an Idempotency-Key.`);
+    if (!route.idempotencyKeyOptional) throw new ConfigurationError(`${routeName} does not take an Idempotency-Key.`);
+    options.idempotencyKey = requireIdempotencyKey(routeName, idempotencyKey);
   }
+  if (extra.endUserIp !== undefined) options.endUserIp = requireEndUserIp(extra.endUserIp);
+  if (extra.retry === false) options.retry = false;
+  if (extra.reauth === false) options.reauth = false;
   return api.request(route.method, path, payload === undefined ? null : payload, options);
-}
-
-function fillPath(template, params) {
-  return template.replace(/:([A-Za-z]+)/g, (_, name) => {
-    const value = params[name];
-    if (typeof value !== 'string' || value.trim() === '') {
-      throw new ConfigurationError(`${name} is required.`);
-    }
-    return encodeURIComponent(value.trim());
-  });
 }
 
 function checkBody(routeName, route, body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     throw new ConfigurationError(`${routeName} body must be an object.`);
   }
-  const plain = compact(typeof body.toJSON === 'function' ? body.toJSON() : body);
+  let plain = compact(typeof body.toJSON === 'function' ? body.toJSON() : body);
   const allowed = new Set([...(route.required || []), ...(route.optional || [])]);
   const unknown = Object.keys(plain).filter((key) => !allowed.has(key));
   if (unknown.length > 0) {
@@ -483,6 +608,7 @@ function checkBody(routeName, route, body) {
   if (missing.length > 0) {
     throw new ConfigurationError(`${routeName} requires ${missing.join(', ')}.`);
   }
+  if (route.rules) plain = applyRules(routeName, route.rules, plain);
   for (const field of WALLET_AMOUNT_FIELDS) {
     if (plain[field] !== undefined) plain[field] = requireAmount(`${routeName}.${field}`, plain[field]);
   }
@@ -491,7 +617,37 @@ function checkBody(routeName, route, body) {
     const listField = routeName === 'createBulkPayout' ? 'items' : 'rows';
     plain[listField] = checkRows(`${routeName}.${listField}`, nested, plain[listField]);
   }
+  if (plain.customerContact !== undefined) plain.customerContact = checkCustomerContact(routeName, plain);
   return plain;
+}
+
+/**
+ * `customerContact: { email }` pins the address the customer session code goes
+ * to; it cannot be changed through the API later. The gateway requires
+ * `externalCustomerId` and `accountType: PERSONAL` with it (400
+ * `WALLET_VALIDATION`). The e-mail syntax itself is the gateway's call.
+ */
+function checkCustomerContact(routeName, plain) {
+  const contact = plain.customerContact;
+  if (contact === null || typeof contact !== 'object' || Array.isArray(contact)) {
+    throw new ConfigurationError(`${routeName}.customerContact must be an object.`);
+  }
+  const fields = compact(contact);
+  const unknown = Object.keys(fields).filter((key) => !WALLET_CUSTOMER_CONTACT_FIELDS.includes(key));
+  if (unknown.length > 0) {
+    throw new ConfigurationError(`${routeName}.customerContact does not accept ${unknown.join(', ')} (only ${WALLET_CUSTOMER_CONTACT_FIELDS.join(', ')}).`);
+  }
+  const email = typeof fields.email === 'string' ? fields.email.trim() : '';
+  if (!email || email.length > WALLET_CUSTOMER_CONTACT_EMAIL_MAX || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new ConfigurationError(`${routeName}.customerContact.email must be an e-mail address of at most ${WALLET_CUSTOMER_CONTACT_EMAIL_MAX} characters.`);
+  }
+  if (typeof plain.externalCustomerId !== 'string' || plain.externalCustomerId.trim() === '') {
+    throw new ConfigurationError(`${routeName} requires externalCustomerId with customerContact.`);
+  }
+  if (plain.accountType !== WalletAccountType.PERSONAL) {
+    throw new ConfigurationError(`${routeName} takes customerContact only with accountType PERSONAL.`);
+  }
+  return { email };
 }
 
 function checkRows(label, spec, rows) {
@@ -513,80 +669,12 @@ function checkRows(label, spec, rows) {
   });
 }
 
-function pickQuery(routeName, route, filters) {
-  const allowed = route.query || [];
-  const unknown = Object.keys(filters).filter((key) => !allowed.includes(key) && filters[key] !== undefined);
-  if (unknown.length > 0) {
-    throw new ConfigurationError(`${routeName} does not accept the filter(s) ${unknown.join(', ')}.`);
-  }
-  return compact(Object.fromEntries(allowed.map((key) => [key, filters[key]])));
-}
-
-/**
- * Minor units only. A number is accepted when it is a safe non-negative
- * integer and sent as its decimal string; a float is refused rather than
- * rounded.
- */
-function requireAmount(label, value) {
-  const text = minor(value, label);
-  if (typeof text !== 'string' || !AMOUNT_PATTERN.test(text)) {
-    throw new ConfigurationError(`${label} must be minor units as a digit string (e.g. "12550" for 125.50); got ${JSON.stringify(value)}.`);
-  }
-  return text;
-}
-
-function requireIdempotencyKey(routeName, key) {
-  const value = typeof key === 'string' ? key.trim() : '';
-  if (!value) {
-    throw new ConfigurationError(`A stable Idempotency-Key is required for ${routeName}. Reuse the same key when retrying the same operation.`);
-  }
-  if (value.length > WALLET_IDEMPOTENCY_KEY_MAX || /[\u0000-\u001f\u007f]/.test(value)) {
-    throw new ConfigurationError(`Idempotency-Key must be 1-${WALLET_IDEMPOTENCY_KEY_MAX} characters without control characters.`);
-  }
-  return value;
-}
-
 /** The complete DTOs require `operationId` in the body as well; the path wins on the server. */
 function withOperationId(operationId, request = {}) {
   if (request.operationId !== undefined && request.operationId !== operationId) {
     throw new ConfigurationError('operationId in the body must match the operation being completed.');
   }
   return { ...request, operationId };
-}
-
-function compact(object) {
-  return Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined && value !== null));
-}
-
-function unwrap(response) {
-  return response && Object.prototype.hasOwnProperty.call(response, 'data') ? response.data : response;
-}
-
-/**
- * Wallet lists answer `{ items, nextCursor }` (operations: `{ operations,
- * nextCursor }`, with `items` and `pageInfo` added by the gateway).
- */
-function toPage(response) {
-  const data = unwrap(response) ?? {};
-  const pageInfo = response?.pageInfo ?? data.pageInfo ?? {};
-  const items = Array.isArray(data) ? data : firstArray(data);
-  const nextCursor = data.nextCursor ?? pageInfo.nextCursor ?? null;
-  return { items, nextCursor, hasMore: Boolean(pageInfo.hasMore ?? nextCursor), raw: data };
-}
-
-function firstArray(data) {
-  if (Array.isArray(data.items)) return data.items;
-  for (const value of Object.values(data)) if (Array.isArray(value)) return value;
-  return [];
-}
-
-async function* paginate(fetchPage, filters) {
-  let cursor = filters.cursor;
-  do {
-    const page = await fetchPage(cursor ? { ...filters, cursor } : filters);
-    for (const item of page.items) yield item;
-    cursor = page.nextCursor;
-  } while (cursor);
 }
 
 module.exports = {
@@ -604,4 +692,5 @@ module.exports = {
   WalletPayments,
   WalletQr,
   WalletBulkPayouts,
+  WalletCustomerSessions,
 };

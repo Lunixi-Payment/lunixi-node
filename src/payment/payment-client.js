@@ -41,6 +41,12 @@ const {
 const { cardRewardsRequest, assertRewardSelection } = require('./card-reward-values');
 const { assertRoutingPinField } = require('./routing-pin-values');
 const { PaymentConnectionsClient } = require('./payment-connections-client');
+const {
+  REFUND_TO_WALLET_FIELDS,
+  REFUND_TO_WALLET_ELIGIBILITY_FIELDS,
+  refundToWalletBody,
+  requireIntentId,
+} = require('./refund-to-wallet-values');
 const BASE = '/api/v1/payments';
 
 class PaymentClient {
@@ -111,6 +117,48 @@ class PaymentClient {
       stepUp: true,
       idempotencyKey: requireIdempotencyKey('refund', idempotencyKey),
     });
+  }
+
+  /**
+   * Refunds a captured LIVE payment to the buyer's wallet in your wallet
+   * program instead of the card (`POST /payments/{id}/refund-to-wallet`,
+   * permission `payment:refund-to-wallet`, signed; Idempotency-Key required).
+   *
+   * `request` takes only `REFUND_TO_WALLET_FIELDS`: `amount` (positive
+   * minor-unit string; omit it to refund the remaining refundable amount),
+   * `reason`, `programId` (omit when you run a single program) and
+   * `customerId` (your own id of the buyer — a STRONG match inside the
+   * program; without it only the phone recorded on the order is tried, a WEAK
+   * match). When no wallet user is found the refund goes to the card instead.
+   * Marketplace / split payments are refused. A payment paid WITH the wallet is
+   * refunded with `refund()` and only in full
+   * (`WALLET_PARTIAL_REFUND_UNSUPPORTED`). Answer: the payment, as `refund()`.
+   */
+  async refundToWallet(intentId, request = {}, idempotencyKey = null) {
+    const id = requireIntentId('refundToWallet', intentId);
+    const body = refundToWalletBody(request, REFUND_TO_WALLET_FIELDS, 'refundToWallet');
+    const key = requireIdempotencyKey('refundToWallet', idempotencyKey);
+    return this.api.request('POST', `${BASE}/${encodeURIComponent(id)}/refund-to-wallet`, Object.keys(body).length > 0 ? body : null, {
+      stepUp: true,
+      idempotencyKey: key,
+    });
+  }
+
+  /**
+   * Read-only: can `refundToWallet()` be offered for this payment, to whom
+   * (masked) and how strong is the match
+   * (`POST /payments/{id}/refund-to-wallet/eligibility`, same permission,
+   * signed, no Idempotency-Key; a POST keeps `customerId` out of URLs and
+   * logs). `request` takes only `REFUND_TO_WALLET_ELIGIBILITY_FIELDS`
+   * (`customerId`, `programId`). Answer `data`: `{ eligible, matchedBy,
+   * matchStrength, maskedTarget, defaultDestination: 'CARD', reason }`.
+   * Nothing moves: the refund goes to the card unless `refundToWallet()` is
+   * called.
+   */
+  async refundToWalletEligibility(intentId, request = {}) {
+    const id = requireIntentId('refundToWalletEligibility', intentId);
+    const body = refundToWalletBody(request, REFUND_TO_WALLET_ELIGIBILITY_FIELDS, 'refundToWalletEligibility');
+    return this.api.request('POST', `${BASE}/${encodeURIComponent(id)}/refund-to-wallet/eligibility`, body, { stepUp: true });
   }
 
   async void(intentId, idempotencyKey = null) {

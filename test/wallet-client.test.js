@@ -26,6 +26,7 @@ const ID = {
   batch: '80000000-0000-4000-8000-000000000008',
   agent: '90000000-0000-4000-8000-000000000009',
   business: 'a0000000-0000-4000-8000-00000000000a',
+  challenge: 'b0000000-0000-4000-8000-00000000000b',
 };
 const HEX = 'a'.repeat(64);
 const NONCE = 'b'.repeat(64);
@@ -110,6 +111,7 @@ function routeOf(call) {
 const W2W = { endUserId: ID.endUser, sourceWalletAccountId: ID.account, destinationWalletNo: '1234567890', amount: '12550', currency: 'TRY' };
 const IBAN = { endUserId: ID.endUser, sourceWalletAccountId: ID.account, beneficiaryName: 'Ayşe Yılmaz', iban: 'TR330006100519786457841326', amount: '50000', currency: 'TRY' };
 const COMPLETE = { endUserId: ID.endUser, integrityHash: HEX, nonce: NONCE, otpCode: '123456' };
+const SESSION_TARGET = { programId: ID.program, externalCustomerId: 'cust-1', clientInstanceId: 'wp-7f3c9a1e2b4d' };
 
 /** One valid call for every public method of every wallet sub-client. */
 const INVOCATIONS = {
@@ -177,6 +179,11 @@ const INVOCATIONS = {
   'bulkPayouts.reject': (w) => w.bulkPayouts.reject(ID.batch, { reason: 'wrong file' }),
   'bulkPayouts.process': (w) => w.bulkPayouts.process(ID.batch),
   'bulkPayouts.retryFailed': (w) => w.bulkPayouts.retryFailed(ID.batch),
+  'customerSessions.start': (w) => w.customerSessions.start({ ...SESSION_TARGET, clientLabel: 'Mağaza: example.com', locale: 'tr' }, 'cs-start-1', { endUserIp: '203.0.113.10' }),
+  'customerSessions.resend': (w) => w.customerSessions.resend({ ...SESSION_TARGET, challengeId: ID.challenge }),
+  'customerSessions.complete': (w) => w.customerSessions.complete({ ...SESSION_TARGET, challengeId: ID.challenge, code: '123456', newPassword: 'wallet-pass-2026' }),
+  'customerSessions.refresh': (w) => w.customerSessions.refresh('at_custr_refresh_1'),
+  'customerSessions.revoke': (w) => w.customerSessions.revoke({ ...SESSION_TARGET, reason: 'USER_DELETED' }),
 };
 
 /** Every public method of the wallet client and its sub-clients. */
@@ -214,7 +221,7 @@ test('every wallet call is signed the way SignatureGuard verifies it', async () 
   }
 });
 
-test('the methods reach all 60 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
+test('the methods reach all 65 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
   const { client, calls } = makeClient(walletResponder);
   for (const invoke of Object.values(INVOCATIONS)) await invoke(client.wallet);
   const hit = new Set();
@@ -225,7 +232,7 @@ test('the methods reach all 60 wallet routes, each with the gateway\'s Idempoten
     const hasKey = Boolean(call.headers['Idempotency-Key']);
     assert.equal(hasKey, WALLET_ROUTES[name].idempotencyKey, `${name}: Idempotency-Key ${hasKey ? 'sent' : 'missing'}`);
   }
-  assert.equal(Object.keys(WALLET_ROUTES).length, 60);
+  assert.equal(Object.keys(WALLET_ROUTES).length, 65);
   assert.deepEqual([...hit].sort(), Object.keys(WALLET_ROUTES).sort());
 });
 

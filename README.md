@@ -255,6 +255,7 @@ Money-moving SDK calls require a stable `Idempotency-Key`:
 
 - `capture`
 - `refund`
+- `refundToWallet`
 - `void`
 - `directMethodPayment`
 - `storeCard`
@@ -401,6 +402,150 @@ const done = await wallet.transfers.completeW2W(started.operationId, {
   `wallet.payment.completed`, `wallet.topup.completed`,
   `wallet.withdrawal.completed`, `*.failed`, `*.reversed`). The wallet fields
   are under the delivery's `data`.
+
+### Customer session on your site (merchant-vouched)
+
+Your customers can use their wallet on your site without a separate wallet
+login. Your signature stands in for the password on first activation, never
+for the code: the session opens only when the customer types the code sent to
+the e-mail address you pinned when you created them. The key needs
+`wallet:program:read`, `wallet:enduser:read`, `wallet:enduser:manage` and
+`wallet:customer-session:create`; a missing one is always 403
+`auth.permission.forbidden` (the body names `required` and `missing`). Do not
+give this key money permissions: the customer's money moves only through the
+session.
+
+1. Create the end user with `customerContact: { email }` (requires
+   `externalCustomerId` and `accountType: 'PERSONAL'`). The address is pinned:
+   another one later is 409 `WALLET_CUSTOMER_CONTACT_PINNED`. When the answer's
+   `enrollment.status` is `LINKED_EXISTING`, the customer already had a wallet
+   identity with this phone (verified): your e-mail is ignored, codes go to
+   that identity's own address (`customerContact.emailMasked` shows it) and the
+   identity is already active, so `start()` needs their wallet `password`.
+2. `start()` sends the code; the platform picks the channel (EMAIL or SMS).
+   An ACTIVE customer (signing in again, or `LINKED_EXISTING`) also sends
+   `password`; while the identity is pending activation `password` is refused.
+3. `complete()` with the code (and `newPassword` on first activation, when
+   `passwordSetupRequired` is true) returns the tokens; store them.
+4. Call the customer's portal routes through `client.wallet.portal()`.
+
+```js
+const target = {
+  programId,
+  externalCustomerId: String(user.id),
+  clientInstanceId: installationId,        // stable per installation: [A-Za-z0-9._:-], 8-128
+};
+const challenge = await client.wallet.customerSessions.start(
+  { ...target, clientLabel: 'Mağaza: example.com', locale: 'tr' },
+  `ms-start-${user.id}-${attemptId}`,
+  { endUserIp: request.ip },              // optional signal
+);
+// challenge: { challengeId, destinationMasked, deliveryChannel, expiresAt, codeLength,
+//              resendAvailableAt, passwordSetupRequired, otpPurpose }
+
+const tokens = await client.wallet.customerSessions.complete({
+  ...target,
+  challengeId: challenge.challengeId,
+  code,                                    // what the customer typed
+  newPassword,                             // only when challenge.passwordSetupRequired
+});
+
+const portal = client.wallet.portal({ customerKey: `${programId}:${user.id}`, tokenStore });
+await portal.saveSession(tokens);
+const balances = await portal.getBalances();
+```
+
+Every portal call carries `Authorization: Bearer <accessToken>` and your
+Ed25519 signature; a token copied out of your database is useless without your
+private key. The access token is refreshed before it expires (and once after a
+401 `AUTH_CUSTOMER_SESSION_INVALID`), one refresh at a time per customer: a
+refresh token sent twice revokes the whole session (`AUTH_REFRESH_REUSED`).
+
+`tokenStore` implements `get(customerKey)`, `set(customerKey, record)` and
+`delete(customerKey)`; `record` is `{ accessToken, refreshToken, sessionId,
+expiresAt, refreshExpiresAt }` (epoch seconds). Encrypt it at rest. When more
+than one process shares the store, also implement `withLock(customerKey, work)`
+so two processes never refresh the same session at once.
+`InMemoryWalletCustomerTokenStore` is for tests and single-process servers.
+
+Money moves in two steps; when the operation asks for a step-up, the customer
+confirms it with their wallet password and a code bound to that operation:
+
+```js
+const started = await portal.initiateW2W(
+  { sourceWalletAccountId, destinationWalletNo: '5810763412', amount: '12550', currency: 'TRY' },
+  `w2w-${transferId}`,
+);
+let trustedActionToken;
+if (started.stepUpRequired) {
+  const stepUp = await portal.startOperationStepUp(started.operationId, { password }, `su_${transferId}`);
+  ({ trustedActionToken } = await portal.verifyOperationStepUp(started.operationId, {
+    challengeId: stepUp.otpChallengeId,
+    code,
+  }));
+}
+await portal.completeW2W(started.operationId, {
+  integrityHash: started.integrityHash,
+  nonce: started.nonce,
+  trustedActionToken,
+}, `w2w-complete-${transferId}`);
+```
+
+Errors: `WalletCustomerSessionExpiredError` and
+`WalletCustomerRefreshReusedError` have `sessionEnded: true` (the stored tokens
+are deleted; start a new session), `WalletCustomerSessionBindingError` means the
+call was signed by another key than the one that opened the session,
+`WalletCustomerSessionNotIssuedError` (503 on `complete`) means the code was
+consumed without a session: start again. A password policy refusal of
+`newPassword` (422, `WALLET_CUSTOMER_PASSWORD_POLICY_CODES`) does not consume
+the code: ask for another password and complete again. Every code the routes
+return is in `WalletCustomerSessionErrorCode`.
+
+Revoke an installation's access with `customerSessions.revoke({ ...target,
+reason })` when the user is deleted, the wallet is detached or the user's
+e-mail or password changes — not on logout (`portal.forgetSession()` only
+deletes your stored tokens). It revokes only this installation's device; the
+customer's other sessions stay. It is idempotent: on
+`WalletCustomerRevokeIncompleteError` (503 `WALLET_CUSTOMER_REVOKE_INCOMPLETE`)
+send the same call again.
+
+Limits: start 5 per customer in 15 minutes and 20 a day (plus a per-identity
+budget, 429 `AUTH_MERCHANT_SESSION_RATE_LIMITED` without `Retry-After`), resend
+5 per code in 15 minutes, complete 10 per code a minute, refresh 1200 per key a
+minute, revoke 30 per customer in 15 minutes; every route 600 per key a minute.
+
+Before the platform sends codes by SMS, the customer's phone must be verified:
+`portal.startPhoneVerification({ locale })` sends an SMS code (or answers
+`phoneVerified: true` when it already is) and
+`portal.completePhoneVerification({ challengeId, code })` confirms it.
+
+The customer can change the wallet's e-mail address (where the codes go) with
+the wallet password and a code to each address. Completion ends the customer's
+sessions: the stored tokens are deleted and the customer signs in again.
+
+```js
+const change = await portal.startEmailChange(
+  { newEmail, password, locale: 'tr' },
+  `email-change-${user.id}-${attempt}`,     // required, 16-64 of [A-Za-z0-9_-]
+);
+// code sent to the current address (change.destinationMasked)
+await portal.verifyCurrentEmailChange(change.changeId, { code: currentCode });
+// code sent to the new address
+const done = await portal.completeEmailChange(change.changeId, { code: newCode });
+// done.reauthRequired === true → portal.hasSession() is false; start a new session
+```
+
+`resendEmailChange(changeId)` sends the current phase's code again and
+`getEmailChange(changeId)` reads the request. Only the session that started the
+change can continue it.
+
+Pass the customer's IP when you create the portal client for a request; it is
+sent on every portal call as `X-Lunixi-End-User-Ip` (a signal for 3-D Secure
+and fraud checks, not signed):
+
+```js
+const portal = client.wallet.portal({ customerKey, tokenStore, endUserIp: request.ip });
+```
 
 ## Bank accounts
 
@@ -1392,6 +1537,19 @@ Error codes and what to do: [Split Payments › Errors](https://docs.lunixi.com/
   `refundedAmount`, `refundState` and `dispute`, and `refund` / `dispute` of the
   main payment. `listSplitPayments({ status: ['COMPLETED', 'VOIDED'], limit: 25 })`
   pages with `after: pageInfo.endCursor`.
+- `refundToWallet(intentId, { amount?, reason?, programId?, customerId? }, key)`
+  refunds a captured LIVE payment to the buyer's wallet in your wallet program
+  instead of the card (`POST /payments/{id}/refund-to-wallet`, permission
+  `payment:refund-to-wallet`, signed, key required). Omit `amount` to refund the
+  remaining refundable amount. `customerId` (your own id of the buyer) is a
+  STRONG match; without it only the phone on the order is tried (WEAK). When no
+  wallet user is found the refund goes to the card. Marketplace / split payments
+  are refused. `refundToWalletEligibility(intentId, { customerId?, programId? })`
+  (`…/refund-to-wallet/eligibility`, read-only, no key) answers `{ eligible,
+  matchedBy, matchStrength, maskedTarget, defaultDestination: 'CARD', reason }`
+  so you can offer the option; nothing moves until `refundToWallet()` is called.
+  Other fields are refused before sending. A payment paid with the wallet is
+  refunded with `refund()` and only in full (`WALLET_PARTIAL_REFUND_UNSUPPORTED`).
 - `refundSplitPayment(id, amount, reason, key)` refunds the main payment: card
   legs first (partial allowed), then the other refundable legs in full; a
   non-reversible leg is never refunded. `split_pay.refund.incomplete` carries the
