@@ -10,6 +10,9 @@ const {
 } = require('./payment-method-values');
 const { assertSplitPaymentPayload, SPLIT_LEG_BLOCK_FIELDS } = require('./split-payment-values');
 const { requireNoteCount } = require('./promissory-note-values');
+const { requireRoutingPin } = require('./routing-pin-values');
+
+const CARD_LEG_OPTIONS = Object.freeze(['force3D', 'installment', 'installmentQuoteToken', 'routing']);
 
 /**
  * Body of `POST /payments/split` (`payments.createSplitPayment()`): one payment
@@ -54,17 +57,37 @@ class SplitPaymentRequest {
   /** Basket items (at least one); their `price` values add up to `totalAmount`. */
   withBasketItems(value) { this.payload.basketItems = value.map(plainOf); return this; }
 
-  /** A stored card leg (`cardToken` of a card saved for `ownerRef`). */
+  /**
+   * A stored card leg (`cardToken` of a card saved for `ownerRef`).
+   * `options.routing` pins this leg to a provider and/or one of your
+   * connections (`{ providerCode?, credentialId?, mode? }`).
+   */
   addCardLeg(cardToken, amount, options = {}) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new ConfigurationError('addCardLeg options must be an object: { force3D, installment, installmentQuoteToken }.');
+      throw new ConfigurationError('addCardLeg options must be an object: { force3D, installment, installmentQuoteToken, routing }.');
     }
-    const unknown = Object.keys(options).filter((key) => !['force3D', 'installment', 'installmentQuoteToken'].includes(key));
+    const unknown = Object.keys(options).filter((key) => !CARD_LEG_OPTIONS.includes(key));
     if (unknown.length > 0) throw new ConfigurationError(`Unknown card leg option(s): ${unknown.join(', ')}.`);
     const leg = { cardToken, amount };
     for (const key of ['force3D', 'installment', 'installmentQuoteToken']) {
       if (options[key] !== undefined && options[key] !== null) leg[key] = options[key];
     }
+    if (options.routing !== undefined && options.routing !== null) leg.routing = requireRoutingPin(options.routing, `legs[${this.legs.length}].routing`);
+    this.legs.push(leg);
+    return this;
+  }
+
+  /** A new-card leg using a buyer-approved reward selection. */
+  addRewardCardLeg(card, amount, selectionId, amountMinor, options = {}) {
+    const { rewardSelection, assertRewardSelection } = require('./card-reward-values');
+    const raw = plainOf(card);
+    const leg = { paymentMethod: 'CARD', card: raw, amount,
+      cardRewardSelection: rewardSelection(selectionId, amountMinor), ...options };
+    if (Object.keys(options).some(key => !['installment', 'installmentQuoteToken'].includes(key)))
+      throw new ConfigurationError('Reward card leg options are installment and installmentQuoteToken.');
+    assertRewardSelection(leg);
+    leg.card = Object.fromEntries(['cardHolderName', 'cardNumber', 'expireMonth', 'expireYear', 'cvcNumber']
+      .filter(key => raw[key] !== undefined).map(key => [key, raw[key]]));
     this.legs.push(leg);
     return this;
   }
@@ -72,8 +95,15 @@ class SplitPaymentRequest {
   /**
    * A non-card leg. `fields` are the provider's `inputFields` values (for
    * Faturana Yansıt `{ gsmNumber }`), as in `DirectMethodPaymentRequest.withMethodFields()`.
+   * `options.routing` pins the leg to one of the provider's connections
+   * (`{ credentialId, mode? }`; a `providerCode` in it must equal `providerCode`).
    */
-  addMethodLeg(paymentMethod, providerCode, amount, fields = {}) {
+  addMethodLeg(paymentMethod, providerCode, amount, fields = {}, options = {}) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new ConfigurationError('addMethodLeg options must be an object: { routing }.');
+    }
+    const unknownOption = Object.keys(options).filter((key) => key !== 'routing');
+    if (unknownOption.length > 0) throw new ConfigurationError(`Unknown method leg option(s): ${unknownOption.join(', ')}.`);
     const code = normalizePaymentMethod(paymentMethod);
     if (code === PaymentMethod.CARD) throw new ConfigurationError('Use addCardLeg(cardToken, amount) for a card leg.');
     if (providerCode === null || providerCode === undefined) {
@@ -87,7 +117,9 @@ class SplitPaymentRequest {
     if (code === PaymentMethod.PROMISSORY_NOTE && block.noteCount !== undefined) {
       block.noteCount = requireNoteCount(block.noteCount, `${blockName}.noteCount`);
     }
-    this.legs.push({ paymentMethod: code, amount, [blockName]: block });
+    const leg = { paymentMethod: code, amount, [blockName]: block };
+    if (options.routing !== undefined && options.routing !== null) leg.routing = requireRoutingPin(options.routing, `legs[${this.legs.length}].routing`);
+    this.legs.push(leg);
     return this;
   }
 

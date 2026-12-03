@@ -560,6 +560,12 @@ export class CreateIntentRequest {
   /** Required, at least one item; `price` values add up to `amount`. */
   withBasketItems(value: Array<BasketItem | BasketItemFields>): this;
   withMetadata(value: JsonObject): this;
+  /**
+   * Pins the payment to a provider and/or one of your connections; written to
+   * the intent, never shown to the browser. `STRICT`: the form offers only the
+   * methods the target supports. An invalid object throws `ConfigurationError`.
+   */
+  withRouting(value: RoutingPin): this;
   toJSON(): JsonObject;
 }
 
@@ -683,6 +689,8 @@ export class DirectMethodPaymentRequest {
   withInstallment(value: number, quoteToken?: string | null): this;
   /** Card only. `true`: 3D Secure; the response carries a `REDIRECT` action. */
   withForce3D(value: boolean): this;
+  /** Attach a query selection and the approved reward amount; new-card 2D sale only. */
+  withCardRewardSelection(selectionId: string, amountMinor: string): this;
   /**
    * Pre-authorization. `true` holds the amount and the payment becomes `AUTHORIZED`.
    * A method whose providers do not support it is refused with 422
@@ -705,6 +713,14 @@ export class DirectMethodPaymentRequest {
   /** Required, at least one item; `price` values add up to `amount`. */
   withBasketItems(value: Array<BasketItem | BasketItemFields>): this;
   withMetadata(value: JsonObject): this;
+  /**
+   * Pins the payment to a provider and/or one of your connections. Card:
+   * `STRICT` only the target (422 `payment.routing.pin_not_eligible`),
+   * `PREFER` falls back to normal routing. Other methods: the block's
+   * `providerCode` stays strict and must equal `routing.providerCode`; `mode`
+   * applies to the connection choice. Not for `BANK_TRANSFER`.
+   */
+  withRouting(value: RoutingPin): this;
   toJSON(): JsonObject;
 }
 
@@ -910,6 +926,8 @@ export interface MethodPayment {
   /** Present while the buyer must act. */
   action?: PaymentAction;
   savedCard?: MethodPaymentSavedCard;
+  /** Only on a payment sent with `routing`. */
+  routing?: RoutingPinResult;
 }
 
 /** The gateway response envelope. */
@@ -943,6 +961,188 @@ export interface ProviderNoneEligibleDetails {
     outcome: 'INELIGIBLE' | 'UNAVAILABLE' | 'NOT_CHECKED';
     reason: string;
   }>;
+}
+
+// ─────────────────────────── Routing pin ───────────────────────────
+
+/**
+ * `routing.mode`. `PREFER` (the gateway's default): the first attempt goes to
+ * the target, otherwise normal routing (`outcome: FALLBACK`). `STRICT`: only
+ * the target; when it cannot take the payment, 422
+ * `payment.routing.pin_not_eligible` before any bank call.
+ */
+export const RoutingPinMode: { readonly PREFER: 'PREFER'; readonly STRICT: 'STRICT' };
+export type RoutingPinModeValue = (typeof RoutingPinMode)[keyof typeof RoutingPinMode];
+
+export const RoutingPinOutcome: { readonly APPLIED: 'APPLIED'; readonly FALLBACK: 'FALLBACK' };
+export type RoutingPinOutcomeValue = (typeof RoutingPinOutcome)[keyof typeof RoutingPinOutcome];
+
+/** Why the target could not take the payment (`routing.reason`, `details.reason` of `pin_not_eligible`). The list may grow. */
+export const RoutingPinReason: {
+  readonly INACTIVE: 'INACTIVE';
+  readonly MAINTENANCE: 'MAINTENANCE';
+  readonly CAPACITY: 'CAPACITY';
+  readonly ENVIRONMENT_MISMATCH: 'ENVIRONMENT_MISMATCH';
+  readonly CURRENCY_NOT_SUPPORTED: 'CURRENCY_NOT_SUPPORTED';
+  readonly AMOUNT_OUT_OF_RANGE: 'AMOUNT_OUT_OF_RANGE';
+  readonly INSTALLMENT_NOT_AUTHORIZED: 'INSTALLMENT_NOT_AUTHORIZED';
+  readonly THREE_DS_NOT_SUPPORTED: 'THREE_DS_NOT_SUPPORTED';
+  readonly TWO_D_NOT_SUPPORTED: 'TWO_D_NOT_SUPPORTED';
+  readonly BANK_NOT_ENABLED: 'BANK_NOT_ENABLED';
+  readonly REWARD_BINDING: 'REWARD_BINDING';
+};
+export type RoutingPinReasonValue = (typeof RoutingPinReason)[keyof typeof RoutingPinReason];
+
+export const RoutingPinErrorCode: {
+  /** 400: `credentialId` is not one of your connections. */
+  readonly CREDENTIAL_UNKNOWN: 'payment.routing.credential_unknown';
+  /** 400: `providerCode` is not connected to your account. */
+  readonly PROVIDER_NOT_CONNECTED: 'payment.routing.provider_not_connected';
+  /** 400: the pin does not fit the request; `details.mismatch` is a `RoutingPinMismatch`. */
+  readonly PIN_MISMATCH: 'payment.routing.pin_mismatch';
+  /** 422 (`STRICT`): the target cannot take this payment; `details.reason`. Nothing was charged. */
+  readonly PIN_NOT_ELIGIBLE: 'payment.routing.pin_not_eligible';
+  /** 422 (`STRICT`): conflicts with a card reward selection bound to another connection. */
+  readonly PIN_CONFLICT: 'payment.routing.pin_conflict';
+  /** 500: the payment could not be completed; nothing was charged. Retry later. */
+  readonly PIN_VIOLATION: 'payment.routing.pin_violation';
+  /** 422: the installment quote was made with another pin (or without one). */
+  readonly INSTALLMENT_QUOTE_PIN_MISMATCH: 'installment.quote.pin_mismatch';
+};
+export type RoutingPinErrorCodeValue = (typeof RoutingPinErrorCode)[keyof typeof RoutingPinErrorCode];
+
+/** `details.mismatch` of 400 `payment.routing.pin_mismatch`. */
+export const RoutingPinMismatch: {
+  /** The connection does not belong to `routing.providerCode`. */
+  readonly PROVIDER_CREDENTIAL: 'PROVIDER_CREDENTIAL';
+  /** The method block's `providerCode` differs from `routing.providerCode`. */
+  readonly BLOCK_PROVIDER: 'BLOCK_PROVIDER';
+  /** The target does not support this payment method. */
+  readonly PAYMENT_METHOD: 'PAYMENT_METHOD';
+  /** Payment link: the target has no connection in the link's environment. */
+  readonly ENVIRONMENT: 'ENVIRONMENT';
+};
+export type RoutingPinMismatchValue = (typeof RoutingPinMismatch)[keyof typeof RoutingPinMismatch];
+
+/** `details` of 400 `payment.routing.pin_mismatch`. */
+export interface RoutingPinMismatchDetails {
+  mismatch: RoutingPinMismatchValue | string;
+  providerCode: string | null;
+  credentialId: string | null;
+  paymentMethod?: string;
+  environment?: PaymentConnectionEnvironmentValue;
+  [key: string]: unknown;
+}
+
+export const ROUTING_PIN_FIELDS: readonly ['providerCode', 'credentialId', 'mode'];
+export const ROUTING_PIN_RESULT_FIELDS: readonly ['requested', 'outcome', 'reason'];
+
+/**
+ * `routing` of a payment request: pins it to a provider and/or one of your
+ * connections. At least one of `providerCode` and `credentialId`.
+ */
+export interface RoutingPin {
+  /** A provider code connected to your account. */
+  providerCode?: string;
+  /** One of your connections (`payments.connections.list()` or the panel). */
+  credentialId?: string;
+  /** `PREFER` when left out. */
+  mode?: RoutingPinModeValue;
+}
+
+/**
+ * `routing` of a pinned payment's response, detail and webhooks, and of an
+ * installment quote (`data.routing`). Absent without a pin.
+ */
+export interface RoutingPinResult {
+  /** The pin as stored; a field not given is `null`. */
+  requested: { providerCode: string | null; credentialId: string | null; mode: RoutingPinModeValue };
+  /**
+   * `null` only in an installment quote with a `STRICT` pin whose target does
+   * not offer the installment (`offered: false`; `reason` says why).
+   */
+  outcome: RoutingPinOutcomeValue | null;
+  /** `null` when `APPLIED`. */
+  reason: RoutingPinReasonValue | string | null;
+}
+
+/** `data` of the `payments.installmentOptions()` answer (the fields named here; the rest as sent). */
+export interface InstallmentOptionsData extends JsonObject {
+  binding?: boolean;
+  quoteToken?: string;
+  expiresAt?: string;
+  methods?: JsonObject;
+  html?: string;
+  /** Only on a quote requested with `routing`. */
+  routing?: RoutingPinResult;
+}
+
+/** `details` of 422 `payment.routing.pin_not_eligible`. */
+export interface RoutingPinNotEligibleDetails {
+  reason: RoutingPinReasonValue | string;
+  [key: string]: unknown;
+}
+
+/** `DELETED` only in `payment.connection.status_changed` (a deleted connection is not listed). */
+export const PaymentConnectionStatus: { readonly ACTIVE: 'ACTIVE'; readonly MAINTENANCE: 'MAINTENANCE'; readonly INACTIVE: 'INACTIVE'; readonly DELETED: 'DELETED' };
+export type PaymentConnectionStatusValue = (typeof PaymentConnectionStatus)[keyof typeof PaymentConnectionStatus];
+export const PaymentConnectionEnvironment: { readonly LIVE: 'LIVE'; readonly TEST: 'TEST' };
+export type PaymentConnectionEnvironmentValue = (typeof PaymentConnectionEnvironment)[keyof typeof PaymentConnectionEnvironment];
+export const PAYMENT_CONNECTION_FIELDS: readonly (keyof PaymentConnection)[];
+
+/** Webhook event of a connection whose status changed (maintenance, deactivation, reactivation, deletion). */
+export const PaymentConnectionEvents: { readonly STATUS_CHANGED: 'payment.connection.status_changed' };
+export type PaymentConnectionEventType = (typeof PaymentConnectionEvents)[keyof typeof PaymentConnectionEvents];
+export const PAYMENT_CONNECTION_STATUS_CHANGED_FIELDS: readonly ['credentialId', 'merchantId', 'providerCode', 'displayName', 'environment', 'status', 'previousStatus'];
+
+/** `data` of `payment.connection.status_changed`. */
+export interface PaymentConnectionStatusChangedData {
+  credentialId: string;
+  merchantId: string;
+  providerCode: string;
+  displayName: string;
+  /** The connection's environment. */
+  environment: PaymentConnectionEnvironmentValue | string;
+  /** The new status; `DELETED` when the connection was deleted. */
+  status: PaymentConnectionStatusValue | string;
+  previousStatus: PaymentConnectionStatusValue | string;
+  [key: string]: unknown;
+}
+
+/** One of your provider connections (`GET /payments/connections`). No secrets, no provider-side account numbers. */
+export interface PaymentConnection {
+  credentialId: string;
+  /** The code to send in `routing.providerCode`. */
+  providerCode: string;
+  providerName: string;
+  /** The name you gave the connection. */
+  displayName: string;
+  paymentMethods: Array<PaymentMethodCode | string>;
+  environment: PaymentConnectionEnvironmentValue;
+  status: PaymentConnectionStatusValue | string;
+  supports2D: boolean;
+  supports3DS: boolean;
+  installment: boolean;
+  currencies: string[];
+}
+
+export type PaymentConnectionListResponse = GatewayResponse<{ connections: PaymentConnection[] }>;
+
+/** Options of `payments.connections.list()`. */
+export interface ListPaymentConnectionsOptions {
+  /** Lists the connections of this method only (`QR` is sent as `QR_CODE`). */
+  paymentMethod?: PaymentMethodCode | 'QR';
+}
+
+/** `client.payments.connections`. */
+export class PaymentConnectionsClient {
+  /**
+   * `GET /payments/connections` (signed, server only), ordered by
+   * `providerCode`, then `displayName`; maintenance and inactive connections
+   * included, deleted ones not. Call it at setup time: a `credentialId` does
+   * not change, keep it in your configuration.
+   */
+  list(options?: ListPaymentConnectionsOptions): Promise<PaymentConnectionListResponse>;
 }
 
 // ─────────────────────────── Senetle Ödeme ───────────────────────────
@@ -1104,6 +1304,8 @@ export class InstallmentOptionsRequest {
    * `CreateIntentRequest.withEnabledInstallments()`).
    */
   withEnabledInstallments(counts: number[]): this;
+  /** The `routing` you will charge with; the quote token is bound to it (`installment.quote.pin_mismatch` otherwise). */
+  withRouting(value: RoutingPin): this;
   toJSON(): JsonObject;
 }
 
@@ -1347,6 +1549,13 @@ export interface SplitCardLegOptions {
   installment?: number;
   /** Quote from `installmentOptions()` with this leg's amount (no intent). */
   installmentQuoteToken?: string;
+  /** Pins this leg to a provider and/or one of your connections. */
+  routing?: RoutingPin;
+}
+
+export interface SplitMethodLegOptions {
+  /** Pins this leg to one of the provider's connections; a `providerCode` in it must equal the leg's. */
+  routing?: RoutingPin;
 }
 
 export class SplitPaymentRequest {
@@ -1364,12 +1573,14 @@ export class SplitPaymentRequest {
   withBasketItems(value: Array<BasketItem | BasketItemFields>): this;
   /** A stored card of `ownerRef`. */
   addCardLeg(cardToken: string, amount: string, options?: SplitCardLegOptions): this;
+  /** New-card 2D sale with rewards in the existing split request. */
+  addRewardCardLeg(card: CardDetails | CardDetailsFields, amount: string, selectionId: string, amountMinor: string, options?: Pick<SplitCardLegOptions, 'installment' | 'installmentQuoteToken'>): this;
   /**
    * A non-card leg with the `direct/payment` block. `providerCode` is required
    * (a provider with `splitEligible: true`). Promissory note: `noteCount` in
    * `fields`, no schedule.
    */
-  addMethodLeg(paymentMethod: Exclude<PaymentMethodCode, 'CARD'> | string, providerCode: string, amount: string, fields?: MethodFields): this;
+  addMethodLeg(paymentMethod: Exclude<PaymentMethodCode, 'CARD'> | string, providerCode: string, amount: string, fields?: MethodFields, options?: SplitMethodLegOptions): this;
   /** Checks the body (`ConfigurationError`) and returns it. */
   toJSON(): JsonObject;
 }
@@ -1627,7 +1838,26 @@ export interface SplitEventLeg {
   refundState?: SplitLegRefundStateValue;
 }
 
+export interface CardRewardSelection { selectionId: string; amountMinor: string; }
+export interface CardRewardOptionsRequest {
+  orderId: string; amount: string; currency: string; installment?: number; installmentQuoteToken?: string;
+}
+export interface CardRewardQueryRequest extends CardRewardOptionsRequest {
+  optionId: string; card: CardDetailsFields; emailAddress: string; ipAddress: string;
+}
+export interface CardRewardAllocation {
+  programId: string; currency: string; totalAmountMinor: string;
+  requestedRewardAmountMinor: string; requestedCardAmountMinor: string;
+  status: 'REQUESTED' | 'CONFIRMED' | 'UNCONFIRMED';
+  actual?: { rewardAmountMinor: string; cardAmountMinor: string };
+}
 export class PaymentClient {
+  /** Your provider connections, the targets of `routing.credentialId`. */
+  readonly connections: PaymentConnectionsClient;
+  /** Signed read, no charge or points reservation. */
+  listCardRewards(request: CardRewardOptionsRequest): Promise<JsonObject>;
+  /** Signed read, bound to this order, card, amount and installment quote. */
+  queryCardRewards(request: CardRewardQueryRequest): Promise<JsonObject>;
   createIntent(request: CreateIntentRequest | JsonObject, idempotencyKey?: string | null): Promise<CheckoutIntent | CheckoutIntentEnvelope>;
   createMarketplaceIntent(request: JsonObject, idempotencyKey?: string | null): Promise<CheckoutIntent | CheckoutIntentEnvelope>;
   capture(intentId: string, amount?: string, idempotencyKey?: string | null): Promise<JsonObject>;
@@ -1667,6 +1897,7 @@ export class PaymentClient {
   /** `GET /payments/{paymentId}/promissory-notes/document` (signed): the printable notes, `contentType` `application/pdf`. */
   downloadPromissoryNoteDocument(paymentId: string, locale?: PromissoryNoteDocumentLocaleValue | null): Promise<BinaryResponse>;
   binInfo(binOrPan: string): Promise<JsonObject>;
+  /** The answer's `data` carries `routing` (`InstallmentOptionsData`) on a quote requested with a pin. */
   installmentOptions(request: InstallmentOptionsRequest | JsonObject): Promise<JsonObject>;
   cardTaxonomy(): Promise<JsonObject>;
   storeCard(request: StoreCardRequest | JsonObject, idempotencyKey?: string | null): Promise<JsonObject>;
@@ -1783,6 +2014,8 @@ export type PaymentLinkImageContentTypeValue = (typeof PaymentLinkImageContentTy
 
 /** Every definition field of a payment link, in REST (camelCase) spelling. */
 export const PAYMENT_LINK_SPEC_FIELDS: readonly (keyof PaymentLinkSpecFields)[];
+/** Create-only body fields besides `PAYMENT_LINK_SPEC_FIELDS`. */
+export const PAYMENT_LINK_CREATE_ONLY_FIELDS: readonly ['environment'];
 
 export interface PaymentLinkItemFields {
   /** Permanent identity of the line; generated (`it_…`) when omitted. */
@@ -1857,6 +2090,12 @@ export interface PaymentLinkCheckoutPolicy {
    * Otherwise integers 1–36, no duplicates, 1 included; sent in ascending order.
    */
   enabledInstallments?: number[];
+  /**
+   * Provider / connection pin of every payment of the link (create and
+   * update). The answer gives it back as `{ providerCode, credentialId, mode }`
+   * (a field not given is `null`).
+   */
+  routing?: RoutingPin;
 }
 
 /**
@@ -1985,6 +2224,8 @@ export class CreatePaymentLinkRequest {
   withAgentCode(value: string): this;
   withMerchantNotifyEmails(values: string[]): this;
   withMetadata(value: Record<string, string> | null): this;
+  /** Pins every payment of the link to a provider and/or one of your connections (`checkout.routing`). */
+  withRouting(value: RoutingPin): this;
   toJSON(): CreatePaymentLinkBody;
 }
 
@@ -2473,11 +2714,86 @@ export class FraudDecisionsClient {
   iterate(filters?: FraudDecisionFilters): AsyncGenerator<FraudDecision, void, void>;
 }
 
+export type UkClaimRole = 'sending' | 'receiving';
+export type UkClaimScheme = 'faster_payments' | 'chaps' | 'bacs' | 'sepa' | 'swift' | 'on_us' | 'card' | 'other';
+export type UkClaimPayerType = 'individual' | 'micro_enterprise' | 'charity' | 'business_other';
+export type UkClaimScamType =
+  | 'impersonation_bank_police' | 'impersonation_other' | 'investment' | 'romance' | 'purchase'
+  | 'advance_fee' | 'invoice_mandate' | 'ceo_fraud' | 'other';
+
+export interface UkClaimPayment {
+  /** ISO 8601. */
+  executedAt: string;
+  /** Pence, canonical minor-unit string (`"250000"` = £2,500.00). */
+  amountMinor: string;
+  scheme?: UkClaimScheme;
+  receivingPspCode?: string;
+  paymentRef?: string;
+  fraudDecisionLogId?: string;
+  traceId?: string;
+  /** Stored encrypted; never returned. */
+  payeeIban?: string;
+  payeeSortCode?: string;
+  payeeAccountNumber?: string;
+  warningRecord?: JsonObject;
+  delayRecord?: JsonObject;
+}
+
+export interface UkClaimOpenRequest {
+  role: UkClaimRole;
+  /** ISO 8601; every deadline is counted from here. */
+  reportedAt: string;
+  payments: UkClaimPayment[];
+  externalClaimRef?: string;
+  linkedClaimIds?: string[];
+  subMerchantRef?: string;
+  victimRef?: string;
+  payerType?: UkClaimPayerType;
+  payerStaffCount?: number;
+  payerTurnoverOrBalanceEurMinor?: string;
+  payerAnnualIncomeGbpMinor?: string;
+  reportedBy?: 'victim' | 'agent';
+  scamType?: UkClaimScamType;
+  currency?: 'GBP';
+  counterpartyPspCode?: string;
+}
+
+export interface UkClaimDeadlineAlert {
+  kind: 'receiving_notify' | 'reimburse' | 'hard_close';
+  dueAt: string;
+  status: 'due_soon' | 'overdue';
+}
+
+export interface UkClaim extends JsonObject {
+  id: string;
+  caseId: string;
+  role: UkClaimRole;
+  regime: 'UK_APP_FPS' | 'UK_APP_CHAPS' | 'UK_APP_HYBRID' | 'VOLUNTARY';
+  claimState: string;
+  channel: 'panel' | 'api';
+  deadlineAlerts: UkClaimDeadlineAlert[];
+}
+
+export class FraudUkClaimsClient {
+  /** `actorId` is sent as `X-Actor-Id` (the analyst recording the claim); required with an API key. */
+  open(claim: UkClaimOpenRequest, options: { actorId: string }): Promise<UkClaim>;
+}
+
 export class FraudClient {
   readonly events: FraudEventsClient;
   readonly decisions: FraudDecisionsClient;
+  readonly ukClaims: FraudUkClaimsClient;
   evaluate(request: FraudEvaluateRequest): Promise<FraudDecision>;
 }
+
+export const UK_CLAIM_FIELDS: readonly (keyof UkClaimOpenRequest)[];
+export const UK_CLAIM_PAYMENT_FIELDS: readonly (keyof UkClaimPayment)[];
+export const UK_CLAIM_ROLES: readonly UkClaimRole[];
+export const UK_CLAIM_PAYER_TYPES: readonly UkClaimPayerType[];
+export const UK_CLAIM_REPORTED_BY: readonly ('victim' | 'agent')[];
+export const UK_CLAIM_SCAM_TYPES: readonly UkClaimScamType[];
+export const UK_CLAIM_SCHEMES: readonly UkClaimScheme[];
+export const UK_CLAIM_DEADLINE_KINDS: readonly UkClaimDeadlineAlert['kind'][];
 
 /** Fraud webhook event types deliverable to a merchant endpoint. */
 export const FraudEvents: {
@@ -2488,6 +2804,7 @@ export const FraudEvents: {
   readonly SERVICE_DEGRADED: 'fraud.service.degraded';
   readonly SERVICE_RECOVERED: 'fraud.service.recovered';
   readonly REPORT_READY: 'fraud.report.ready';
+  readonly UK_CLAIM_DEADLINE: 'fraud.uk_claim.deadline';
 };
 
 export type FraudEventType = (typeof FraudEvents)[keyof typeof FraudEvents];
@@ -2933,6 +3250,8 @@ export const BankCapability: {
   readonly TRANSACTIONS: 'TRANSACTIONS';
   readonly OUTGOING_TRANSFER: 'OUTGOING_TRANSFER';
   readonly FX_EXCHANGE: 'FX_EXCHANGE';
+  /** The bank's merchant (POS) records are read: `bankConnect.posAccounts`. */
+  readonly POS_ACQUIRING: 'POS_ACQUIRING';
 };
 export type BankCapabilityValue = (typeof BankCapability)[keyof typeof BankCapability];
 
@@ -3163,6 +3482,30 @@ export const BankTransferRail: {
 };
 export type BankTransferRailValue = (typeof BankTransferRail)[keyof typeof BankTransferRail];
 
+export const BankTransferArrival: { readonly INSTANT: 'INSTANT'; readonly BANK_HOURS: 'BANK_HOURS'; readonly UNKNOWN: 'UNKNOWN' };
+export type BankTransferArrivalValue = (typeof BankTransferArrival)[keyof typeof BankTransferArrival];
+
+export const BankFastStatus: {
+  readonly ACTIVE: 'ACTIVE';
+  readonly NOT_PARTICIPANT: 'NOT_PARTICIPANT';
+  readonly OUT_OF_SERVICE: 'OUT_OF_SERVICE';
+  readonly UNKNOWN: 'UNKNOWN';
+};
+export type BankFastStatusValue = (typeof BankFastStatus)[keyof typeof BankFastStatus];
+
+export const BankTransferPreviewNote: {
+  readonly OWN_ACCOUNT_INTERNAL: 'own_account_internal';
+  readonly OWN_ACCOUNT_OTHER_CONNECTION: 'own_account_other_connection';
+  readonly OWN_ACCOUNT_CURRENCY_MISMATCH: 'own_account_currency_mismatch';
+  readonly FAST_LIMIT_EXCEEDED: 'fast_limit_exceeded';
+  readonly FAST_RECEIVER_NOT_PARTICIPANT: 'fast_receiver_not_participant';
+  readonly FAST_RECEIVER_OUT_OF_SERVICE: 'fast_receiver_out_of_service';
+  readonly FAST_PARTICIPANTS_UNKNOWN: 'fast_participants_unknown';
+  readonly FAST_SENDER_IDENTITY_MISSING: 'fast_sender_identity_missing';
+  readonly EFT_LARGE_AMOUNT_DESCRIPTION_REQUIRED: 'eft_large_amount_description_required';
+};
+export type BankTransferPreviewNoteValue = (typeof BankTransferPreviewNote)[keyof typeof BankTransferPreviewNote];
+
 export const BankTransferInitiatedVia: { readonly PANEL: 'PANEL'; readonly API: 'API' };
 export type BankTransferInitiatedViaValue = (typeof BankTransferInitiatedVia)[keyof typeof BankTransferInitiatedVia];
 
@@ -3185,7 +3528,7 @@ export const BANK_TRANSFER_EVENT_TYPES: readonly BankTransferEventType[];
 export const BANK_TRANSFER_EVENT_PATTERN: 'bank_transfer.*';
 
 export interface BankTransferRoute {
-  readonly method: 'GET' | 'POST';
+  readonly method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   readonly path: string;
   readonly idempotencyKey: boolean;
   readonly required?: readonly string[];
@@ -3195,7 +3538,8 @@ export interface BankTransferRoute {
 /** Transfer and exchange routes: method, path, body and query fields, Idempotency-Key rule. */
 export const BANK_TRANSFER_ROUTES: Readonly<Record<
   'listTransferPurposes' | 'createTransfer' | 'listTransfers' | 'getTransfer' | 'listFxRates'
-  | 'createFxQuote' | 'createFxOrder' | 'listFxOrders' | 'getFxOrder',
+  | 'createFxQuote' | 'createFxOrder' | 'listFxOrders' | 'getFxOrder' | 'previewTransfer'
+  | 'listTransferRecipients' | 'createTransferRecipient' | 'updateTransferRecipient' | 'deleteTransferRecipient',
   BankTransferRoute
 >>;
 
@@ -3236,15 +3580,27 @@ export interface BankTransfer {
   canceledAt: string | null;
   /** Dashboard transfers waiting for the e-mail code: when the code expires. */
   otpExpiresAt: string | null;
+  /** The route chosen when the transfer was created (same rule as `preview()`). */
+  plannedRail?: BankTransferRailValue | null;
+  /** `FAST` when the receiving bank definitively rejected FAST and the transfer was resent via EFT. */
+  railFallbackFrom?: BankTransferRailValue | null;
+  /** The saved recipient used, if any. */
+  recipientId?: string | null;
+  /** The target account of a transfer between your own accounts. */
+  receiverAccountId?: string | null;
 }
 
-export interface BankTransferRequest {
+/** The receiver of a transfer or a preview: exactly one of the three fields. */
+export type BankTransferReceiver =
+  | { receiverIban: string; recipientId?: never; receiverAccountId?: never }
+  | { recipientId: string; receiverIban?: never; receiverAccountId?: never }
+  | { receiverAccountId: string; receiverIban?: never; recipientId?: never };
+
+export type BankTransferRequest = BankTransferReceiver & {
   /** Source account (its connection offers OUTGOING_TRANSFER). */
   accountId: string;
-  /** TR IBAN, checked with mod-97 by the service. */
-  receiverIban: string;
-  /** 2–140 characters. */
-  receiverName: string;
+  /** 2–140 characters. Required with `receiverIban`; otherwise the saved / account name is used when omitted. */
+  receiverName?: string;
   /** Integer > 0, minor units (150075 = 1,500.75 TRY). */
   amountMinor: string;
   /** ISO 4217; default TRY. */
@@ -3253,6 +3609,65 @@ export interface BankTransferRequest {
   paymentPurpose?: string;
   /** At most 140 characters. */
   description?: string;
+  /** Add or update the receiver in your saved recipients once the bank accepts the transfer (ignored with `receiverAccountId`). */
+  saveRecipient?: { nickname?: string };
+};
+
+export type BankTransferPreviewRequest = BankTransferReceiver & {
+  accountId: string;
+  /** Integer > 0, minor units. */
+  amountMinor: string;
+  /** ISO 4217; default TRY. */
+  currency?: string;
+};
+
+/** Route preview: nothing is stored or sent to the bank. */
+export interface BankTransferPreview {
+  /** UNKNOWN: the bank offers no preview; the transfer can still be sent. */
+  rail: BankTransferRailValue;
+  arrival: BankTransferArrivalValue;
+  receiverBank: { code: string; name: string; logoUrl: string | null } | null;
+  receiverIbanMasked: string | null;
+  /** Set when the receiver IBAN is one of your active accounts. */
+  ownAccount: { accountId: string; maskedIban: string; label: string } | null;
+  fastStatus: BankFastStatusValue;
+  notes: (BankTransferPreviewNoteValue | string)[];
+}
+
+/** A saved recipient. The full IBAN is never returned. */
+export interface BankTransferRecipient {
+  recipientId: string;
+  environment: string;
+  ibanMasked: string;
+  name: string;
+  nickname: string | null;
+  bankCode: string | null;
+  bankName: string | null;
+  bankLogoUrl: string | null;
+  lastUsedAt: string | null;
+  useCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BankTransferRecipientRequest {
+  /** TR IBAN. */
+  iban: string;
+  /** 2–140 characters. */
+  name: string;
+  /** At most 64 characters. */
+  nickname?: string;
+}
+
+export interface BankTransferRecipientChanges {
+  name?: string;
+  /** `''` removes the nickname. */
+  nickname?: string;
+}
+
+export interface BankTransferRecipientFilters extends BankConnectPageFilters {
+  /** 1–64 characters: name, nickname or bank name. */
+  q?: string;
 }
 
 export interface BankTransferCreated {
@@ -3398,11 +3813,27 @@ export interface BankTransferWebhookData {
 export class BankTransferClient {
   constructor(api: ApiClient);
   listPurposes(connectionId: string): Promise<{ items: BankTransferPurpose[] }>;
+  /** Route preview (rail, arrival, receiving bank); stores nothing. */
+  preview(request: BankTransferPreviewRequest): Promise<BankTransferPreview>;
   /** HTTP 201. `idempotencyKey` is generated when omitted. */
   create(request: BankTransferRequest, idempotencyKey?: string): Promise<BankTransferCreated>;
   list(filters?: BankTransferFilters): Promise<BankConnectPage<BankTransfer>>;
   iterate(filters?: BankTransferFilters): AsyncGenerator<BankTransfer, void, void>;
   get(transferId: string): Promise<BankTransfer>;
+}
+
+/**
+ * Saved recipients — `client.bankConnect.transferRecipients`. Same scope and IP
+ * allowlist rule as transfers.
+ */
+export class BankTransferRecipientClient {
+  constructor(api: ApiClient);
+  list(filters?: BankTransferRecipientFilters): Promise<BankConnectPage<BankTransferRecipient>>;
+  iterate(filters?: BankTransferRecipientFilters): AsyncGenerator<BankTransferRecipient, void, void>;
+  /** HTTP 201; 409 `bank_connect.transfer.recipient_exists` if the IBAN is already saved. */
+  create(request: BankTransferRecipientRequest): Promise<BankTransferRecipient>;
+  update(recipientId: string, changes: BankTransferRecipientChanges): Promise<BankTransferRecipient>;
+  delete(recipientId: string): Promise<{ deleted: boolean }>;
 }
 
 /**
@@ -3431,6 +3862,10 @@ export class BankConnectClient {
   constructor(api: ApiClient);
   readonly transfers: BankTransferClient;
   readonly fx: BankFxClient;
+  /** Saved transfer recipients. */
+  readonly transferRecipients: BankTransferRecipientClient;
+  /** The bank's merchant (POS) records, on connections with `POS_ACQUIRING`. */
+  readonly posAccounts: BankPosClient;
   listBanks(filters?: BankConnectPageFilters): Promise<BankConnectPage<BankConnectBank>>;
   iterateBanks(filters?: BankConnectPageFilters): AsyncGenerator<BankConnectBank, void, void>;
   listConnections(filters?: BankConnectionFilters): Promise<BankConnectPage<BankConnection>>;
@@ -3446,6 +3881,217 @@ export class BankConnectClient {
   listTransactions(filters?: BankTransactionFilters): Promise<BankConnectPage<BankTransaction>>;
   iterateTransactions(filters?: BankTransactionFilters): AsyncGenerator<BankTransaction, void, void>;
   getTransaction(transactionId: string): Promise<BankTransactionDetail>;
+}
+
+// ── POS accounts (the bank's merchant records) ──────────────────────────────
+
+export const BankPosTransactionType: {
+  readonly SALE: 'SALE';
+  readonly INSTALLMENT_SALE: 'INSTALLMENT_SALE';
+  readonly REFUND: 'REFUND';
+  readonly VOID: 'VOID';
+  readonly PREAUTH_CLOSE: 'PREAUTH_CLOSE';
+  readonly BONUS_SALE: 'BONUS_SALE';
+  readonly OTHER: 'OTHER';
+};
+export type BankPosTransactionTypeValue = (typeof BankPosTransactionType)[keyof typeof BankPosTransactionType];
+
+export const BankPosChannel: {
+  readonly CARD_PRESENT: 'CARD_PRESENT';
+  readonly ECOMMERCE: 'ECOMMERCE';
+  readonly MOTO: 'MOTO';
+  readonly UNKNOWN: 'UNKNOWN';
+};
+export type BankPosChannelValue = (typeof BankPosChannel)[keyof typeof BankPosChannel];
+
+export const BankPosTransactionSource: { readonly DAILY: 'DAILY'; readonly END_OF_DAY: 'END_OF_DAY'; readonly FORWARD: 'FORWARD' };
+export type BankPosTransactionSourceValue = (typeof BankPosTransactionSource)[keyof typeof BankPosTransactionSource];
+
+export const BankPosRecordStatus: { readonly ACTIVE: 'ACTIVE'; readonly MISSING: 'MISSING' };
+export type BankPosRecordStatusValue = (typeof BankPosRecordStatus)[keyof typeof BankPosRecordStatus];
+
+export const BankPosDayStatus: { readonly PENDING: 'PENDING'; readonly COMPLETE: 'COMPLETE'; readonly FAILED: 'FAILED' };
+export type BankPosDayStatusValue = (typeof BankPosDayStatus)[keyof typeof BankPosDayStatus];
+
+/** A merchant account at the bank. Amounts are minor-unit strings. */
+export interface BankPosAccount {
+  acquiringAccountId: string;
+  connectionId: string;
+  /** `test` or `live`: the key's environment. */
+  environment: string;
+  bankId: string;
+  eftCode: string;
+  bankName: string;
+  merchantNumber: string;
+  name: string | null;
+  status: BankPosRecordStatusValue;
+  currency: string;
+  /** `accountId` of the bank account the POS income goes to; `null` when the bank does not report it. */
+  settlementAccountId: string | null;
+  terminalCount: number;
+  firstSeenAt: string | null;
+  lastSeenAt: string | null;
+  lastSyncedAt: string | null;
+  todayCount: number;
+  todayAmountMinor: string;
+}
+
+export interface BankPosTerminal {
+  acquiringTerminalId: string;
+  acquiringAccountId: string;
+  terminalNumber: string;
+  name: string | null;
+  status: BankPosRecordStatusValue;
+  firstSeenAt: string | null;
+  lastSeenAt: string | null;
+}
+
+export interface BankPosTransaction {
+  acquiringTransactionId: string;
+  acquiringAccountId: string;
+  acquiringTerminalId: string | null;
+  terminalNumber: string | null;
+  type: BankPosTransactionTypeValue;
+  channel: BankPosChannelValue;
+  /** Positive for refunds and voids too; the direction comes from `type` / `isReversal`. */
+  amountMinor: string;
+  currency: string;
+  installmentCount: number;
+  maskedPan: string | null;
+  /** VISA, MASTERCARD, TROY, AMEX. */
+  cardBrand: string | null;
+  authCode: string | null;
+  providerTransactionRef: string | null;
+  transactionAt: string;
+  batchDate: string | null;
+  blockedUntil: string | null;
+  valueDate: string | null;
+  netAmountMinor: string | null;
+  commissionAmountMinor: string | null;
+  source: BankPosTransactionSourceValue;
+  /** Intraday row; updated in place by the bank's end-of-day record. */
+  provisional: boolean;
+  isReversal: boolean;
+  recordedAt: string | null;
+}
+
+/** One value date line of the bank's blocked statement ("to be credited"). */
+export interface BankPosStatementLine {
+  acquiringStatementLineId: string;
+  acquiringAccountId: string;
+  /** `null` on an account-level line. */
+  acquiringTerminalId: string | null;
+  terminalNumber: string | null;
+  blockedDate: string;
+  valueDate: string;
+  description: string | null;
+  transactionCount: number;
+  grossAmountMinor: string;
+  commissionAmountMinor: string;
+  serviceFeeMinor: string;
+  rewardAmountMinor: string;
+  refundAmountMinor: string;
+  netAmountMinor: string;
+  currency: string;
+  updatedAt: string | null;
+}
+
+export interface BankPosDaySummary {
+  acquiringAccountId: string;
+  businessDate: string;
+  status: BankPosDayStatusValue;
+  attemptCount: number;
+  lastErrorCode: string | null;
+  saleCount: number;
+  saleAmountMinor: string;
+  refundCount: number;
+  refundAmountMinor: string;
+  netAmountMinor: string;
+  commissionAmountMinor: string;
+  currency: string;
+  completedAt: string | null;
+}
+
+export interface BankPosSyncRequest {
+  acquiringAccountId: string;
+  syncStatus: BankSyncStatusValue;
+  scheduledAt: string | null;
+  /** A waiting request already existed; this one joined it. */
+  coalesced: boolean;
+}
+
+export interface BankPosAccountFilters extends BankConnectPageFilters {
+  connectionId?: string;
+}
+
+export interface BankPosTransactionFilters extends BankConnectPageFilters {
+  terminalId?: string;
+  /** Inclusive; a Date or ISO-8601 with a time zone. At most 92 days before `to`. */
+  from?: Date | string;
+  /** Exclusive. Without `from`/`to`: the last 30 days. */
+  to?: Date | string;
+  type?: BankPosTransactionTypeValue | BankPosTransactionTypeValue[];
+  /** VISA, MASTERCARD, TROY, AMEX (1–16 letters). */
+  cardBrand?: string;
+  /** Inclusive, non-negative minor units. */
+  minAmountMinor?: string;
+  maxAmountMinor?: string;
+  /** `true` only intraday rows, `false` only final ones. */
+  provisional?: boolean;
+}
+
+export interface BankPosStatementFilters extends BankConnectPageFilters {
+  terminalId?: string;
+  /** Inclusive value date, `YYYY-MM-DD`; default today. */
+  from?: string;
+  /** Inclusive value date, `YYYY-MM-DD`; default 60 days after today. */
+  to?: string;
+}
+
+/** POS account webhook events (product BANK_CONNECT). */
+export const BankPosEvents: { readonly DAY_CLOSED: 'bank_pos.day_closed' };
+export type BankPosEventType = (typeof BankPosEvents)[keyof typeof BankPosEvents];
+export const BANK_POS_EVENT_TYPES: readonly BankPosEventType[];
+/** Subscription pattern covering every POS account event. */
+export const BANK_POS_EVENT_PATTERN: 'bank_pos.*';
+
+/** The `data` of a `bank_pos.day_closed` webhook: a POS account's day closed. */
+export interface BankPosDayClosedData {
+  acquiringAccountId: string;
+  connectionId: string;
+  bankEftCode: string;
+  bankName: string;
+  merchantNumber: string;
+  /** `YYYY-MM-DD`, Turkey time. */
+  businessDate: string;
+  saleCount: number;
+  saleAmountMinor: string;
+  refundCount: number;
+  refundAmountMinor: string;
+  netAmountMinor: string;
+  commissionAmountMinor: string;
+  currency: string;
+}
+
+/**
+ * POS accounts — `client.bankConnect.posAccounts`. Scopes: `bank-connect:view`
+ * (accounts, terminals, requestSync) and `bank-connect:transactions:view`
+ * (transactions, statement, day summary).
+ */
+export class BankPosClient {
+  constructor(api: ApiClient);
+  listAccounts(filters?: BankPosAccountFilters): Promise<BankConnectPage<BankPosAccount>>;
+  iterateAccounts(filters?: BankPosAccountFilters): AsyncGenerator<BankPosAccount, void, void>;
+  getAccount(posAccountId: string): Promise<BankPosAccount>;
+  listTerminals(posAccountId: string, filters?: BankConnectPageFilters): Promise<BankConnectPage<BankPosTerminal>>;
+  iterateTerminals(posAccountId: string, filters?: BankConnectPageFilters): AsyncGenerator<BankPosTerminal, void, void>;
+  listTransactions(posAccountId: string, filters?: BankPosTransactionFilters): Promise<BankConnectPage<BankPosTransaction>>;
+  iterateTransactions(posAccountId: string, filters?: BankPosTransactionFilters): AsyncGenerator<BankPosTransaction, void, void>;
+  listStatement(posAccountId: string, filters?: BankPosStatementFilters): Promise<BankConnectPage<BankPosStatementLine>>;
+  iterateStatement(posAccountId: string, filters?: BankPosStatementFilters): AsyncGenerator<BankPosStatementLine, void, void>;
+  /** `businessDate` is `YYYY-MM-DD` (Turkey time). */
+  getDaySummary(posAccountId: string, businessDate: string): Promise<BankPosDaySummary>;
+  requestSync(posAccountId: string): Promise<BankPosSyncRequest>;
 }
 
 // ── Sanctions screening ─────────────────────────────────────────────────────
@@ -3486,11 +4132,174 @@ export type SanctionCoverageStatusValue = (typeof SanctionCoverageStatus)[keyof 
 export const SanctionHitType: { readonly EXACT: 'exact'; readonly PROBABLE: 'probable'; readonly POSSIBLE: 'possible' };
 export type SanctionHitTypeValue = (typeof SanctionHitType)[keyof typeof SanctionHitType];
 
+/** Why a screening's coverage is not `COMPLETE`; `JURISDICTION_LISTS_UNAVAILABLE` is informational. */
+export const SanctionCoverageReason: {
+  readonly NO_APPLICABLE_DOMAIN: 'NO_APPLICABLE_DOMAIN';
+  readonly DOMAIN_NOT_PUBLISHED: 'DOMAIN_NOT_PUBLISHED';
+  readonly DATASET_NOT_PUBLISHED: 'DATASET_NOT_PUBLISHED';
+  readonly JURISDICTION_LISTS_UNAVAILABLE: 'JURISDICTION_LISTS_UNAVAILABLE';
+};
+export type SanctionCoverageReasonValue = (typeof SanctionCoverageReason)[keyof typeof SanctionCoverageReason];
+
+/** Country risk lists: the FATF call-for-action list (REVIEW), the FATF increased-monitoring list and the EU high-risk third countries (INFO). */
+export const SanctionJurisdictionListCode: {
+  readonly FATF_CALL_FOR_ACTION: 'FATF_CALL_FOR_ACTION';
+  readonly FATF_INCREASED_MONITORING: 'FATF_INCREASED_MONITORING';
+  readonly EU_HIGH_RISK_THIRD_COUNTRIES: 'EU_HIGH_RISK_THIRD_COUNTRIES';
+};
+export type SanctionJurisdictionListCodeValue = (typeof SanctionJurisdictionListCode)[keyof typeof SanctionJurisdictionListCode];
+
+export const SanctionJurisdictionRiskEffect: { readonly REVIEW: 'REVIEW'; readonly INFO: 'INFO'; readonly NONE: 'NONE' };
+export type SanctionJurisdictionRiskEffectValue = (typeof SanctionJurisdictionRiskEffect)[keyof typeof SanctionJurisdictionRiskEffect];
+
+export const SanctionJurisdictionRiskStatus: { readonly ASSESSED: 'ASSESSED'; readonly NO_COUNTRY: 'NO_COUNTRY'; readonly UNAVAILABLE: 'UNAVAILABLE' };
+export type SanctionJurisdictionRiskStatusValue = (typeof SanctionJurisdictionRiskStatus)[keyof typeof SanctionJurisdictionRiskStatus];
+
+/** `EXACT_HOST`: the listed host itself (score 100); `PARENT_DOMAIN`: a subdomain of a listed host (score 80). */
+export const SanctionWebsiteMatchType: { readonly EXACT_HOST: 'EXACT_HOST'; readonly PARENT_DOMAIN: 'PARENT_DOMAIN' };
+export type SanctionWebsiteMatchTypeValue = (typeof SanctionWebsiteMatchType)[keyof typeof SanctionWebsiteMatchType];
+
+export const SanctionBatchStatus: {
+  readonly DRAFT: 'DRAFT';
+  readonly UPLOADED: 'UPLOADED';
+  readonly VALIDATING: 'VALIDATING';
+  readonly VALIDATED: 'VALIDATED';
+  readonly QUEUED: 'QUEUED';
+  readonly RUNNING: 'RUNNING';
+  readonly REPORTING: 'REPORTING';
+  readonly COMPLETED: 'COMPLETED';
+  readonly FAILED: 'FAILED';
+  readonly CANCELLED: 'CANCELLED';
+  readonly ERASED: 'ERASED';
+};
+export type SanctionBatchStatusValue = (typeof SanctionBatchStatus)[keyof typeof SanctionBatchStatus];
+
+export const SanctionBatchDecision: { readonly BLOCK: 'block'; readonly REVIEW: 'review'; readonly ALLOW: 'allow' };
+export type SanctionBatchDecisionValue = (typeof SanctionBatchDecision)[keyof typeof SanctionBatchDecision];
+
+export const SanctionBatchRowStatus: { readonly SCREENED: 'SCREENED'; readonly INVALID: 'INVALID'; readonly ERROR: 'ERROR' };
+export type SanctionBatchRowStatusValue = (typeof SanctionBatchRowStatus)[keyof typeof SanctionBatchRowStatus];
+
+export const SanctionBatchTier: { readonly HEADLINE: 'HEADLINE'; readonly OTHER: 'OTHER' };
+export type SanctionBatchTierValue = (typeof SanctionBatchTier)[keyof typeof SanctionBatchTier];
+
+/** `pdf` takes the language from `lang`, then `Accept-Language`, then Turkish. */
+export const SanctionBatchReportFormat: {
+  readonly PDF: 'pdf';
+  readonly PDF_TR: 'pdf_tr';
+  readonly PDF_EN: 'pdf_en';
+  readonly XLSX: 'xlsx';
+  readonly CSV: 'csv';
+};
+export type SanctionBatchReportFormatValue = (typeof SanctionBatchReportFormat)[keyof typeof SanctionBatchReportFormat];
+
+/** Fields a file column can be mapped to; also `identifier:<type>` (at most four). */
+export const SanctionBatchMappingField: {
+  readonly NAME: 'name';
+  readonly SUBJECT_TYPE: 'subjectType';
+  readonly DATE_OF_BIRTH: 'dateOfBirth';
+  readonly COUNTRY: 'country';
+  readonly TCKN: 'tckn';
+  readonly VKN: 'vkn';
+  readonly PASSPORT: 'passport';
+  readonly CUSTOMER_REFERENCE: 'customerReference';
+  readonly NATIONALITY: 'nationality';
+  readonly RESIDENCE_COUNTRY: 'residenceCountry';
+  readonly REGISTRATION_COUNTRY: 'registrationCountry';
+};
+export type SanctionBatchMappingFieldValue = (typeof SanctionBatchMappingField)[keyof typeof SanctionBatchMappingField] | `identifier:${string}`;
+
+export const SanctionBatchReasonCode: {
+  readonly BLOCK_IDENTIFIER_MATCH: 'BLOCK_IDENTIFIER_MATCH';
+  readonly BLOCK_EXACT_NAME_DOB: 'BLOCK_EXACT_NAME_DOB';
+  readonly REVIEW_EXACT_NAME_UNCONFIRMED: 'REVIEW_EXACT_NAME_UNCONFIRMED';
+  readonly REVIEW_SIMILARITY: 'REVIEW_SIMILARITY';
+  readonly REVIEW_HIGH_RISK_JURISDICTION: 'REVIEW_HIGH_RISK_JURISDICTION';
+  readonly ALLOW_BELOW_THRESHOLD: 'ALLOW_BELOW_THRESHOLD';
+};
+export type SanctionBatchReasonCodeValue = (typeof SanctionBatchReasonCode)[keyof typeof SanctionBatchReasonCode];
+
+export const SanctionBatchFailureCode: {
+  readonly INPUT_UNREADABLE: 'INPUT_UNREADABLE';
+  readonly INPUT_LIMIT_EXCEEDED: 'INPUT_LIMIT_EXCEEDED';
+  readonly NO_VALID_ROWS: 'NO_VALID_ROWS';
+  readonly LIST_STALE: 'LIST_STALE';
+  readonly PIN_LOST: 'PIN_LOST';
+  readonly COVERAGE_PARTIAL: 'COVERAGE_PARTIAL';
+  readonly COVERAGE_DEGRADED_RATE: 'COVERAGE_DEGRADED_RATE';
+  readonly ERROR_RATE_EXCEEDED: 'ERROR_RATE_EXCEEDED';
+  readonly INVARIANT_BROKEN: 'INVARIANT_BROKEN';
+  readonly REPORT_LEAK_BLOCKED: 'REPORT_LEAK_BLOCKED';
+  readonly INTERNAL: 'INTERNAL';
+};
+export type SanctionBatchFailureCodeValue = (typeof SanctionBatchFailureCode)[keyof typeof SanctionBatchFailureCode];
+
+export const SanctionBatchInvalidReason: {
+  readonly NAME_EMPTY: 'NAME_EMPTY';
+  readonly NAME_TOO_LONG: 'NAME_TOO_LONG';
+  readonly SUBJECT_TYPE_INVALID: 'SUBJECT_TYPE_INVALID';
+  readonly DOB_INVALID: 'DOB_INVALID';
+  readonly COUNTRY_INVALID: 'COUNTRY_INVALID';
+  readonly TCKN_INVALID: 'TCKN_INVALID';
+  readonly VKN_INVALID: 'VKN_INVALID';
+  readonly IDENTIFIER_TOO_SHORT: 'IDENTIFIER_TOO_SHORT';
+  readonly IDENTIFIER_TYPE_INVALID: 'IDENTIFIER_TYPE_INVALID';
+  readonly TOO_MANY_IDENTIFIERS: 'TOO_MANY_IDENTIFIERS';
+  readonly CUSTOMER_REFERENCE_TOO_LONG: 'CUSTOMER_REFERENCE_TOO_LONG';
+  readonly ROW_UNREADABLE: 'ROW_UNREADABLE';
+};
+export type SanctionBatchInvalidReasonValue = (typeof SanctionBatchInvalidReason)[keyof typeof SanctionBatchInvalidReason];
+
+export const SanctionBatchPricingSource: {
+  readonly PLAN_UNIT_FEE: 'PLAN_UNIT_FEE';
+  readonly UNPRICED: 'UNPRICED';
+  readonly UNLIMITED: 'UNLIMITED';
+  readonly NO_ACCESS: 'NO_ACCESS';
+};
+export type SanctionBatchPricingSourceValue = (typeof SanctionBatchPricingSource)[keyof typeof SanctionBatchPricingSource];
+
+/** Sanction webhook event types. */
+export const SanctionEvents: {
+  readonly MATCH_DETECTED: 'screening.match.detected';
+  readonly FALSE_POSITIVE_CLEARED: 'screening.false_positive.cleared';
+  readonly MONITORING_ALERT_CREATED: 'ongoing_monitoring.alert.created';
+  readonly MONITORING_CLEAR: 'ongoing_monitoring.clear';
+  readonly BATCH_SCREENING_COMPLETED: 'sanction.batch_screening.completed';
+  readonly BATCH_SCREENING_FAILED: 'sanction.batch_screening.failed';
+  readonly BATCH_SCREENING_ERASED: 'sanction.batch_screening.erased';
+  readonly MONITORING_JURISDICTION_RISK_FOUND: 'sanction.monitoring.jurisdiction_risk_found';
+};
+export type SanctionEventValue = (typeof SanctionEvents)[keyof typeof SanctionEvents];
+
+/** `data` of `sanction.monitoring.jurisdiction_risk_found`: a monitored subject's country entered the FATF call-for-action list. */
+export interface SanctionJurisdictionRiskFoundData {
+  monitoredEntityId: string;
+  externalCustomerId?: string;
+  subjectName: string;
+  /** The subject's fields naming the country: `country`, `nationality`, `residenceCountry`, `registrationCountry`. */
+  fields: string[];
+  /** ISO 3166-1 alpha-2. */
+  country: string;
+  listCode: SanctionJurisdictionListCodeValue | string;
+  listName: string;
+  /** The list's own date (the FATF statement), ISO date. */
+  listDate: string | null;
+  listVersionId: string;
+  screeningRequestId: string;
+  detectedAt: string;
+  caseId: string | null;
+  severity?: 'very_low' | 'low' | 'medium' | 'high' | 'critical';
+}
+
 export interface SanctionRoute {
-  readonly method: 'GET' | 'POST';
+  readonly method: 'GET' | 'POST' | 'DELETE';
   readonly path: string;
   /** A screening: an answer that is not `status: "success"` throws instead of being read. */
   readonly screening: boolean;
+  /** Sends `X-Actor-Id` (required with an API key). */
+  readonly actorId?: boolean;
+  /** Sends an `Idempotency-Key`. */
+  readonly idempotencyKey?: boolean;
   readonly required?: readonly string[];
   readonly optional?: readonly string[];
   /** At least one of these body fields must be present. */
@@ -3499,11 +4308,15 @@ export interface SanctionRoute {
 }
 /** API-key sanction routes: method, path, body and query fields. Single source for the PHP SDK and Postman. */
 export const SANCTION_ROUTES: Readonly<Record<
-  'screenName' | 'screenWallet' | 'screenAccount' | 'screenTransaction' | 'screenPublicProcurementBan'
+  'screenName' | 'screenWallet' | 'screenWebsite' | 'screenAccount' | 'screenTransaction' | 'screenPublicProcurementBan'
   | 'screenAdverseMedia' | 'evaluateBehavioralAlert' | 'listScreeningHistory' | 'registerMonitoring'
   | 'listMonitoringAlerts' | 'listMonitoredEntities' | 'listMonitoringMatches' | 'getDatasetFreshness'
   | 'searchEntities' | 'getEntityProfile' | 'getEntityGraph' | 'getIndirectExposure'
-  | 'getOwnershipAggregation' | 'listBlacklistEntries',
+  | 'getOwnershipAggregation' | 'listBlacklistEntries'
+  | 'listCatalog' | 'createBatch' | 'createBatchUploadSession' | 'completeBatchUpload' | 'appendBatchRows'
+  | 'setBatchColumnMapping' | 'getBatchValidation' | 'getBatchEstimate' | 'submitBatch' | 'cancelBatch'
+  | 'listBatches' | 'getBatch' | 'listBatchResults' | 'getBatchResultRow' | 'getBatchReportUrl'
+  | 'eraseBatch' | 'getBatchErasureCertificate',
   SanctionRoute
 >>;
 
@@ -3544,6 +4357,12 @@ export interface SanctionScreenNameRequest {
   /** Minimum match score, 0–1 (a value above 1 is read as a percentage). */
   threshold?: number;
   customerReference?: string;
+  /** Country risk only, ISO 3166-1 alpha-2: a person's nationality. */
+  nationality?: string;
+  /** Country risk only, ISO 3166-1 alpha-2: a person's country of residence. */
+  residenceCountry?: string;
+  /** Country risk only, ISO 3166-1 alpha-2: an organization's country of registration. */
+  registrationCountry?: string;
 }
 
 export interface SanctionListing {
@@ -3586,6 +4405,53 @@ export interface SanctionMatch {
   lists: SanctionMatchList[];
 }
 
+/** One of the subject's countries compared with the country risk lists. */
+export interface SanctionJurisdictionRiskCountry {
+  /** The request field that named it: `country`, `nationality`, `residenceCountry` or `registrationCountry`. */
+  field: string;
+  /** ISO 3166-1 alpha-2. */
+  country: string;
+}
+
+/** A subject's country on a country risk list (the same country in two fields is two matches). */
+export interface SanctionJurisdictionRiskMatch {
+  field: string;
+  country: string;
+  listCode: SanctionJurisdictionListCodeValue | string;
+  listName: string;
+  effect: Exclude<SanctionJurisdictionRiskEffectValue, 'NONE'> | string;
+  subLists: string[];
+  listVersionId: string;
+  /** The list's own date (FATF statement, EU consolidation), ISO date. */
+  listDate: string;
+}
+
+/** A country risk list the screening read. */
+export interface SanctionJurisdictionRiskList {
+  listCode: SanctionJurisdictionListCodeValue | string;
+  listName: string;
+  authorityName: string;
+  effect: Exclude<SanctionJurisdictionRiskEffectValue, 'NONE'> | string;
+  /** Empty: the list had no served version; nothing was compared with it. */
+  listVersionId: string;
+  listDate: string;
+  validatedAt: string;
+  countryCount: number;
+}
+
+/** Country risk assessment of a name screening (`jurisdiction-risk/1`). */
+export interface SanctionJurisdictionRisk {
+  ruleVersion: string;
+  status: SanctionJurisdictionRiskStatusValue | string;
+  subjectCountries: SanctionJurisdictionRiskCountry[];
+  matches: SanctionJurisdictionRiskMatch[];
+  lists: SanctionJurisdictionRiskList[];
+  /** The strongest match's effect; `NONE` without a match. */
+  effect: SanctionJurisdictionRiskEffectValue | string;
+  /** True when the country turned an `allow` into a `review` (`REVIEW_HIGH_RISK_JURISDICTION`). */
+  decisionRaised: boolean;
+}
+
 export interface SanctionScreenNameResult extends SanctionPublicationEvidence {
   latencyMs: number;
   /** The screening's id (history, report). The envelope's `requestId` is the HTTP request's. */
@@ -3595,6 +4461,13 @@ export interface SanctionScreenNameResult extends SanctionPublicationEvidence {
   matches: SanctionMatch[];
   /** Which vintage of data was screened; empty when the manifest could not be produced. */
   datasetFreshnessJson: string;
+  /** `allow` | `review` | `block`; empty on older replays. */
+  decision?: string;
+  /** e.g. `REVIEW_HIGH_RISK_JURISDICTION` when only the country made the screening a review. */
+  decisionReasonCode?: string;
+  coverageReasons?: Array<SanctionCoverageReasonValue | string>;
+  /** `null` on screenings made before the country risk lists and on older replays. */
+  jurisdictionRisk?: SanctionJurisdictionRisk | null;
 }
 
 export interface SanctionScreenWalletRequest {
@@ -3644,6 +4517,52 @@ export interface SanctionScreenWalletResult extends SanctionPublicationEvidence 
   latencyMs: number;
   publicationHits: SanctionWalletPublicationHit[];
   hits: SanctionWalletHit[];
+}
+
+/** Options of the name, wallet, website, account, transaction and public procurement ban screenings. */
+export interface SanctionScreeningOptions {
+  /** Sent as `Idempotency-Key`: 8–120 printable ASCII characters without spaces. Nothing is sent without it. */
+  idempotencyKey?: string;
+}
+
+export interface SanctionScreenWebsiteRequest {
+  /** A URL or a host, at most 2048 characters. */
+  website: string;
+  customerReference?: string;
+}
+
+/** A listed party whose website is the screened one, with every list it is on. */
+export interface SanctionWebsitePublicationHit {
+  hitId: string;
+  entityId: string;
+  entityName: string;
+  entityType: string;
+  hitType: string;
+  matchType: SanctionWebsiteMatchTypeValue | string;
+  /** 100 for `EXACT_HOST`, 80 for `PARENT_DOMAIN`. */
+  score: number;
+  riskCategory: string;
+  riskDomains: string[];
+  lists: SanctionMatchList[];
+  entityIds: string[];
+  sourceListName: string;
+  /** The listed host the screened one matched. */
+  listedDomain: string;
+}
+
+export interface SanctionScreenWebsiteResult extends SanctionPublicationEvidence {
+  /** The screening's id. The envelope's `requestId` is the HTTP request's. */
+  screeningRequestId: string | null;
+  /** The website as sent. */
+  website: string;
+  /** The compared host, in canonical form. */
+  domain: string;
+  matched: boolean;
+  riskScore: number;
+  /** `review` | `allow`; a website never blocks. */
+  decision: 'review' | 'allow' | string;
+  hits: SanctionWebsitePublicationHit[];
+  latencyMs: number;
 }
 
 export interface SanctionScreenAccountRequest {
@@ -3824,18 +4743,267 @@ export interface SanctionScreeningHistoryItem {
   resultJson: string;
 }
 
+// ── Bulk screening ──
+
+/** `X-Actor-Id` of a bulk screening write: the person in your organization acting (1–64 chars of letters, digits and `. _ @ + -`). */
+export interface SanctionBatchActorOptions {
+  actorId: string;
+}
+
+export interface SanctionBatchListScope {
+  riskDomain?: string;
+  listIds?: string[];
+  excludeListIds?: string[];
+}
+
+export interface SanctionBatchHeadlineGroup {
+  id: string;
+  labelTr?: string;
+  labelEn?: string;
+  listIds: string[];
+}
+
+export interface SanctionCreateBatchRequest {
+  /** At most 120 characters. */
+  name: string;
+  /** 1–90 days; default 30. */
+  retentionDays?: number;
+  defaultSubjectType?: SanctionSubjectTypeValue;
+  /** `{ riskDomain: 'sanctions' }` or `{ listIds }`, with `excludeListIds`. */
+  listScope?: SanctionBatchListScope;
+  headlineGroups?: SanctionBatchHeadlineGroup[];
+}
+
+export interface SanctionCatalogList {
+  listId: string;
+  listName: string;
+  authority: string;
+  country: string;
+  riskDomain: string;
+  defaultGroup: string;
+  inDefaultScope: boolean;
+}
+
+export interface SanctionBatchCounts {
+  rowCount: number;
+  validRowCount: number;
+  invalidRowCount: number;
+  screenedCount: number;
+  blockCount: number;
+  reviewCount: number;
+  allowCount: number;
+  errorCount: number;
+  headlineHitRowCount: number;
+  otherHitRowCount: number;
+  linkedHitCount: number;
+  outOfScopeHitCount: number;
+}
+
+export interface SanctionBatchScopeList {
+  listId: string;
+  listName: string;
+  authority: string;
+  country: string;
+  group: string;
+  versionLabel: string;
+  listDate: string;
+  ageDays: number;
+}
+
+export interface SanctionBatch {
+  batchId: string;
+  name: string;
+  status: SanctionBatchStatusValue;
+  failureCode: SanctionBatchFailureCodeValue | '' | null;
+  counts: SanctionBatchCounts;
+  progressPercent: number;
+  listScope: SanctionBatchListScope;
+  headlineGroups: SanctionBatchHeadlineGroup[];
+  scope: SanctionBatchScopeList[];
+  scopeHash: string;
+  profileHash: string;
+  profileVersion: string;
+  retentionDays: number;
+  expiresAt: string;
+  estimateRows: number;
+  /** Integer string in minor units. */
+  estimateAmountMinor: string;
+  currency: string;
+  createdAt: string;
+  submittedAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  availableReports: SanctionBatchReportFormatValue[];
+  inputSha256: string;
+  resultsSha256: string;
+  inputSource: 'FILE' | 'API';
+  inputColumns: string[];
+}
+
+export interface SanctionBatchRowInput {
+  name: string;
+  /** Omitted: the job's `defaultSubjectType`. */
+  subjectType?: SanctionSubjectTypeValue;
+  dateOfBirth?: string;
+  country?: string;
+  identifiers?: SanctionIdentifierInput[];
+  customerReference?: string;
+  /** Country risk only, ISO 3166-1 alpha-2 (a person). */
+  nationality?: string;
+  /** Country risk only, ISO 3166-1 alpha-2 (a person). */
+  residenceCountry?: string;
+  /** Country risk only, ISO 3166-1 alpha-2 (an organization). */
+  registrationCountry?: string;
+}
+
+export interface SanctionBatchUploadPart {
+  partNo: number;
+  /** Signed storage URL: PUT exactly `bytes` bytes, without the access token. */
+  url: string;
+  bytes: number;
+  expiresAt: string;
+}
+
+export interface SanctionBatchUploadSession {
+  uploadId: string;
+  partSize: number;
+  expiresAt: string;
+  parts: SanctionBatchUploadPart[];
+}
+
+export interface SanctionBatchUploadResult {
+  batch: SanctionBatch;
+  columns: string[];
+  suggestedMapping: Record<string, string>;
+  unmappedColumns: string[];
+  warnings: string[];
+}
+
+export interface SanctionBatchValidation {
+  status: SanctionBatchStatusValue;
+  counts: SanctionBatchCounts;
+  invalidByReason: Partial<Record<SanctionBatchInvalidReasonValue, number>>;
+  /** At most 100; never a value. */
+  samples: Array<{ rowNo: number; reason: SanctionBatchInvalidReasonValue }>;
+}
+
+export interface SanctionBatchEstimate {
+  estimateRows: number;
+  /** Integer string in minor units; pass it to `submitBatch()`. */
+  estimateAmountMinor: string;
+  unitFeeMinor: string | null;
+  currency: string;
+  pricingSource: SanctionBatchPricingSourceValue;
+}
+
+export interface SanctionBatchHitList {
+  listId: string;
+  listName: string;
+  authority: string;
+  basis: 'DIRECT' | 'LINKED';
+  linkReason: 'IDENTIFIER' | 'CROSS_REFERENCE' | 'NAME_DOB' | '';
+  programs: string[];
+  subLists: string[];
+  listingRef: string;
+  listedOn: string;
+}
+
+export interface SanctionBatchHit {
+  tier: SanctionBatchTierValue;
+  groups: string[];
+  decision: SanctionBatchDecisionValue;
+  reasonCode: SanctionBatchReasonCodeValue;
+  score: number;
+  hitType: SanctionHitTypeValue | string;
+  matchedName: string;
+  entityType: string;
+  lists: SanctionBatchHitList[];
+  confirmations: { identifier: boolean; exactName: boolean; dateOfBirth: boolean; nationality: boolean };
+}
+
+export interface SanctionBatchResultRow {
+  rowNo: number;
+  customerReference: string;
+  status: SanctionBatchRowStatusValue;
+  invalidReason: SanctionBatchInvalidReasonValue | '';
+  decision: SanctionBatchDecisionValue | '';
+  reasonCode: SanctionBatchReasonCodeValue | '';
+  decisionLabel: string;
+  tier: SanctionBatchTierValue | '';
+  groups: string[];
+  hitCount: number;
+  /** Empty in `listBatchResults()`; filled by `getBatchResultRow()`. */
+  hits: SanctionBatchHit[];
+  /**
+   * The row subject's countries on the country risk lists. Only in `getBatchResultRow()` (not in
+   * `listBatchResults()`); absent on rows screened before the rule.
+   */
+  jurisdictionRisk?: SanctionBatchJurisdictionMatch[];
+}
+
+/** One of a bulk row's countries on a country risk list. */
+export interface SanctionBatchJurisdictionMatch {
+  /** `country`, `nationality`, `residenceCountry` or `registrationCountry`; empty on rows screened before the field was recorded. */
+  field: string;
+  /** ISO 3166-1 alpha-2. */
+  country: string;
+  listCode: SanctionJurisdictionListCodeValue | string;
+  listName: string;
+  /** `REVIEW`: the row is a review on its own; `INFO`: shown, decides nothing. */
+  effect: 'REVIEW' | 'INFO' | string;
+  listDate: string | null;
+}
+
+export interface SanctionBatchResultFilters extends SanctionPageFilters {
+  decision?: SanctionBatchDecisionValue | SanctionBatchDecisionValue[];
+  tier?: SanctionBatchTierValue;
+  /** A headline group id. */
+  group?: string;
+  listId?: string;
+  basis?: 'LINKED';
+  customerReference?: string;
+  status?: SanctionBatchRowStatusValue | SanctionBatchRowStatusValue[];
+}
+
+export interface SanctionBatchReportUrl {
+  /** Signed GET URL, valid for 300 seconds. */
+  url: string;
+  expiresAt: string;
+  sha256: string;
+  bytes: number;
+  fileName: string;
+}
+
+export interface SanctionBatchErasureCertificate extends JsonObject {
+  batchId: string;
+  erasedAt: string;
+  pdfUrl?: string;
+}
+
+/** The file of `uploadBatchFile()`: a path, the bytes, or a readable stream. */
+export interface SanctionBatchFileUpload {
+  file: string | Uint8Array | ArrayBuffer | AsyncIterable<Uint8Array | string>;
+  /** Defaults to the path's base name; must end in `.csv` or `.xlsx`. */
+  fileName?: string;
+  /** Defaults from the extension. */
+  contentType?: string;
+}
+
 /**
  * Sanctions screening — `client.sanction`. Calls carry the access token of your
  * API key; the key needs `SANCTION_SERVICE` and `sanction:view_results`. A
- * screening that cannot run throws (503 `ServiceUnavailableError`).
+ * screening that cannot run throws (503 `ServiceUnavailableError`). Bulk
+ * screening needs `sanction:batch_screen` (writes, with `actorId`) or
+ * `sanction:batch_view` (reads).
  */
 export class SanctionClient {
   constructor(api: ApiClient);
-  screenName(request: SanctionScreenNameRequest): Promise<SanctionScreenNameResult>;
-  screenWallet(request: SanctionScreenWalletRequest): Promise<SanctionScreenWalletResult>;
-  screenAccount(request: SanctionScreenAccountRequest): Promise<SanctionScreenAccountResult>;
-  screenTransaction(request: SanctionScreenTransactionRequest): Promise<SanctionScreenTransactionResult>;
-  screenPublicProcurementBan(request: SanctionScreenProcurementBanRequest): Promise<SanctionScreenProcurementBanResult>;
+  screenName(request: SanctionScreenNameRequest, options?: SanctionScreeningOptions): Promise<SanctionScreenNameResult>;
+  screenWallet(request: SanctionScreenWalletRequest, options?: SanctionScreeningOptions): Promise<SanctionScreenWalletResult>;
+  screenWebsite(request: SanctionScreenWebsiteRequest, options?: SanctionScreeningOptions): Promise<SanctionScreenWebsiteResult>;
+  screenAccount(request: SanctionScreenAccountRequest, options?: SanctionScreeningOptions): Promise<SanctionScreenAccountResult>;
+  screenTransaction(request: SanctionScreenTransactionRequest, options?: SanctionScreeningOptions): Promise<SanctionScreenTransactionResult>;
+  screenPublicProcurementBan(request: SanctionScreenProcurementBanRequest, options?: SanctionScreeningOptions): Promise<SanctionScreenProcurementBanResult>;
   screenAdverseMedia(request: SanctionScreenAdverseMediaRequest): Promise<JsonObject>;
   evaluateBehavioralAlert(request: SanctionBehavioralAlertRequest): Promise<JsonObject>;
   listScreeningHistory(filters?: SanctionPageFilters): Promise<SanctionPage<SanctionScreeningHistoryItem>>;
@@ -3855,6 +5023,26 @@ export class SanctionClient {
   getOwnershipAggregation(entityId: string, options?: { depth?: number; entityIds?: string[] | string }): Promise<{ paths: JsonObject[] } & JsonObject>;
   listBlacklistEntries(filters?: SanctionPageFilters): Promise<SanctionPage<JsonObject>>;
   iterateBlacklistEntries(filters?: SanctionPageFilters): AsyncGenerator<JsonObject, void, void>;
+  listCatalog(filters?: { riskDomain?: string }): Promise<{ lists: SanctionCatalogList[] }>;
+  createBatch(request: SanctionCreateBatchRequest, options: SanctionBatchActorOptions & { idempotencyKey?: string }): Promise<{ batch: SanctionBatch }>;
+  appendBatchRows(batchId: string, chunk: { chunkNo: number; rows: SanctionBatchRowInput[] }, options: SanctionBatchActorOptions): Promise<{ accepted: number; rowCount: number }>;
+  createBatchUploadSession(batchId: string, file: { fileName: string; contentType: string; bytes: number; sha256: string }, options: SanctionBatchActorOptions): Promise<SanctionBatchUploadSession>;
+  completeBatchUpload(batchId: string, upload: { uploadId: string; parts: Array<{ partNo: number; etag: string }> }, options: SanctionBatchActorOptions): Promise<SanctionBatchUploadResult>;
+  uploadBatchFile(batchId: string, upload: SanctionBatchFileUpload, options: SanctionBatchActorOptions): Promise<SanctionBatchUploadResult>;
+  setBatchColumnMapping(batchId: string, mapping: { mapping: Record<string, SanctionBatchMappingFieldValue>; defaultSubjectType?: SanctionSubjectTypeValue }, options: SanctionBatchActorOptions): Promise<{ batch: SanctionBatch }>;
+  getBatchValidation(batchId: string): Promise<SanctionBatchValidation>;
+  getBatchEstimate(batchId: string): Promise<SanctionBatchEstimate>;
+  submitBatch(batchId: string, estimate: { estimateAmountMinor: string }, options: SanctionBatchActorOptions): Promise<{ batch: SanctionBatch }>;
+  cancelBatch(batchId: string, request: { reason?: string }, options: SanctionBatchActorOptions): Promise<{ batch: SanctionBatch; note: string }>;
+  listBatches(filters?: SanctionPageFilters & { status?: SanctionBatchStatusValue | SanctionBatchStatusValue[] }): Promise<SanctionPage<SanctionBatch>>;
+  iterateBatches(filters?: SanctionPageFilters & { status?: SanctionBatchStatusValue | SanctionBatchStatusValue[] }): AsyncGenerator<SanctionBatch, void, void>;
+  getBatch(batchId: string): Promise<{ batch: SanctionBatch }>;
+  listBatchResults(batchId: string, filters?: SanctionBatchResultFilters): Promise<SanctionPage<SanctionBatchResultRow>>;
+  iterateBatchResults(batchId: string, filters?: SanctionBatchResultFilters): AsyncGenerator<SanctionBatchResultRow, void, void>;
+  getBatchResultRow(batchId: string, rowNo: number): Promise<{ row: SanctionBatchResultRow }>;
+  getBatchReportUrl(batchId: string, format: SanctionBatchReportFormatValue, options?: { lang?: 'tr' | 'en' }): Promise<SanctionBatchReportUrl>;
+  eraseBatch(batchId: string, request: { reason?: string }, options: SanctionBatchActorOptions): Promise<{ certificate: SanctionBatchErasureCertificate }>;
+  getBatchErasureCertificate(batchId: string): Promise<{ certificate: SanctionBatchErasureCertificate }>;
 }
 
 // ─────────────────────────────── Insurance ───────────────────────────────
@@ -5936,6 +7124,8 @@ export const SubscriptionEvents: {
   readonly PENDING_CHANGE_APPLIED: 'subscription.pending_change_applied';
   readonly PAYMENT_CARD_SWAPPED: 'subscription.payment_card_swapped';
   readonly PAYMENT_METHOD_LOST: 'subscription.payment_method_lost';
+  /** A charge stopped because of the routing pin; `SubscriptionRoutingPinBlockedData`. */
+  readonly ROUTING_PIN_BLOCKED: 'subscription.routing_pin_blocked';
   readonly INVOICE_CREATED: 'invoice.created';
   readonly INVOICE_PAID: 'invoice.paid';
   readonly INVOICE_PAYMENT_FAILED: 'invoice.payment_failed';
@@ -5950,9 +7140,12 @@ export const SubscriptionEvents: {
 export type SubscriptionEventType = (typeof SubscriptionEvents)[keyof typeof SubscriptionEvents];
 export const SUBSCRIPTION_EVENT_TYPES: readonly SubscriptionEventType[];
 export const SUBSCRIPTION_BILLING_RULE_FIELDS: readonly ['frequency', 'interval', 'byMonthDay', 'byWeekDay', 'timezone', 'lastDayOfMonthFix', 'count'];
+export const SUBSCRIPTION_ROUTING_FIELDS: readonly ['requested', 'blocked'];
+export const SUBSCRIPTION_ROUTING_BLOCK_FIELDS: readonly ['code', 'reason', 'at'];
+export const SUBSCRIPTION_ROUTING_PIN_BLOCKED_FIELDS: readonly ['subscriptionId', 'invoiceId', 'routing', 'code', 'reason', 'blockedAt'];
 
 export type SubscriptionOperation =
-  | 'create' | 'get' | 'list' | 'cancel' | 'pause' | 'resume' | 'changePlan' | 'auditLogs'
+  | 'create' | 'get' | 'list' | 'cancel' | 'pause' | 'resume' | 'changePlan' | 'updateRouting' | 'auditLogs'
   | 'plans.create' | 'plans.get' | 'plans.list' | 'plans.update' | 'plans.archive' | 'plans.translations' | 'plans.upsertTranslation'
   | 'customers.upsert' | 'customers.get' | 'customers.getByExternalId' | 'customers.list' | 'customers.creditBalance' | 'customers.adjustCredit' | 'customers.archive'
   | 'cards.add' | 'cards.get' | 'cards.list' | 'cards.setDefault' | 'cards.deactivate' | 'cards.verify' | 'cards.update'
@@ -6004,6 +7197,41 @@ export interface SubscriptionCreateRequest {
   billingCycleAnchorOverride?: string;
   skipTrial?: boolean;
   metadata?: JsonObject;
+  /**
+   * Stored on the subscription and sent with every period charge and retry.
+   * No 3D Secure step on these charges: a `STRICT` target that cannot charge
+   * without it answers 422 `payment.routing.pin_not_eligible`.
+   */
+  routing?: RoutingPin;
+}
+
+/** `routing` of a subscription with a pin (`SUBSCRIPTION_ROUTING_FIELDS`). */
+export interface SubscriptionRouting {
+  /** The pin; a field not given is `null`. */
+  requested: { providerCode: string | null; credentialId: string | null; mode: RoutingPinModeValue };
+  /** Set while charges are stopped by the pin; `null` otherwise. */
+  blocked: SubscriptionRoutingBlock | null;
+}
+
+/** `routing.blocked` (`SUBSCRIPTION_ROUTING_BLOCK_FIELDS`). */
+export interface SubscriptionRoutingBlock {
+  /** The `payment.routing.*` error code. */
+  code: RoutingPinErrorCodeValue | string;
+  reason: RoutingPinReasonValue | string | null;
+  /** ISO-8601. */
+  at: string | null;
+}
+
+/** `data` of `subscription.routing_pin_blocked` (`SUBSCRIPTION_ROUTING_PIN_BLOCKED_FIELDS`). */
+export interface SubscriptionRoutingPinBlockedData {
+  subscriptionId: string;
+  invoiceId: string;
+  routing: { providerCode: string | null; credentialId: string | null; mode: RoutingPinModeValue } | null;
+  code: RoutingPinErrorCodeValue | string;
+  reason: RoutingPinReasonValue | string | null;
+  /** ISO-8601. */
+  blockedAt: string | null;
+  [key: string]: unknown;
 }
 
 export interface Subscription extends JsonObject {
@@ -6032,6 +7260,8 @@ export interface Subscription extends JsonObject {
   pendingChangeType?: string | null;
   createdAt?: string;
   updatedAt?: string;
+  /** Only on a subscription with a pin. */
+  routing?: SubscriptionRouting;
 }
 
 export interface SubscriptionChangePlanRequest {
@@ -6306,6 +7536,8 @@ export class SubscriptionsClient {
   pause(subscriptionId: string, resumeAt?: string | null): Promise<Subscription>;
   resume(subscriptionId: string): Promise<Subscription>;
   changePlan(subscriptionId: string, request: SubscriptionChangePlanRequest, idempotencyKey?: string | null): Promise<Subscription>;
+  /** `POST …/subscriptions/:id/routing`: a new pin, or `null` to remove it. `reason` ≤ 500 characters. */
+  updateRouting(subscriptionId: string, routing: RoutingPin | null, options?: { reason?: string }): Promise<Subscription>;
   auditLogs(subscriptionId: string, filters?: { limit?: number; pageToken?: string }): Promise<SubscriptionPage>;
 }
 

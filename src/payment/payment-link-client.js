@@ -8,16 +8,18 @@ const {
   PaymentLinkQrFormat,
   PaymentLinkImageContentType,
   PAYMENT_LINK_SPEC_FIELDS,
+  PAYMENT_LINK_CREATE_ONLY_FIELDS,
   PAYMENT_LINK_IMMUTABLE_FIELDS,
   IDEMPOTENCY_KEY_PATTERN,
   ASSET_ID_PATTERN,
 } = require('./payment-link-values');
+const { assertRoutingPinField } = require('./routing-pin-values');
 
 const BASE = '/api/v1/payments/links';
 const IMAGES = `${BASE}/images`;
 const UPLOAD_URL_PROTOCOLS = ['https:', 'http:'];
 
-const CREATE_FIELDS = new Set(['environment', ...PAYMENT_LINK_SPEC_FIELDS]);
+const CREATE_FIELDS = new Set([...PAYMENT_LINK_CREATE_ONLY_FIELDS, ...PAYMENT_LINK_SPEC_FIELDS]);
 const UPDATE_FIELDS = new Set(PAYMENT_LINK_SPEC_FIELDS);
 const TIME_FIELDS = new Set(['startsAt', 'expiresAt', 'eventAt']);
 const LINK_LIST_FILTERS = ['limit', 'cursor', 'includeTotal', 'state', 'usage', 'amountMode', 'environment',
@@ -281,6 +283,7 @@ function toCreateBody(request) {
     throw new ConfigurationError('Payment link request must be a CreatePaymentLinkRequest or an object.');
   }
   assertKnownFields(body, CREATE_FIELDS, 'create');
+  assertCheckoutRouting(body);
   return normalizeTimes(body);
 }
 
@@ -299,7 +302,16 @@ function toUpdateBody(changes) {
     }
   }
   assertKnownFields(body, UPDATE_FIELDS, 'update');
+  assertCheckoutRouting(body);
   return normalizeTimes(Object.fromEntries(keys.map((key) => [key, body[key]])));
+}
+
+/** `checkout.routing`, when given, is a routing pin (`routing` is not a top-level link field). */
+function assertCheckoutRouting(body) {
+  const checkout = body.checkout;
+  if (checkout && typeof checkout === 'object' && !Array.isArray(checkout)) {
+    assertRoutingPinField(checkout, 'checkout.routing');
+  }
 }
 
 function assertKnownFields(body, allowed, operation) {

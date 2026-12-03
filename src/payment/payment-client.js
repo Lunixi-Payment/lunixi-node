@@ -38,11 +38,16 @@ const {
   listSplitPaymentsQuery,
 } = require('./split-payment-values');
 
+const { cardRewardsRequest, assertRewardSelection } = require('./card-reward-values');
+const { assertRoutingPinField } = require('./routing-pin-values');
+const { PaymentConnectionsClient } = require('./payment-connections-client');
 const BASE = '/api/v1/payments';
 
 class PaymentClient {
   constructor(api) {
     this.api = api;
+    /** Your provider connections, the targets of `routing.credentialId` (`connections.list()`). */
+    this.connections = new PaymentConnectionsClient(api);
   }
 
   /**
@@ -52,10 +57,13 @@ class PaymentClient {
    * the rules of `CreateIntentRequest.withEnabledInstallments()`. The buyer,
    * billing address and basket are required (shipping address for a physical
    * item); a body without them throws `ConfigurationError` before sending.
+   * `routing` (`CreateIntentRequest.withRouting()`) pins the payment to a
+   * provider or connection; the browser never sees the pin.
    */
   async createIntent(request, idempotencyKey = null) {
     const body = withSortedEnabledInstallments(toPlain(request));
     assertNoRemovedAmountFields(body);
+    assertRoutingPinField(body);
     validateMoneyFields(body);
     assertOrderDetails(body, 'A payment intent', { checkoutIntent: true });
     if (body.promissoryNote !== undefined && body.promissoryNote !== null) {
@@ -77,6 +85,7 @@ class PaymentClient {
   async createMarketplaceIntent(request, idempotencyKey = null) {
     const body = toPlain(request);
     assertNoRemovedAmountFields(body);
+    assertRoutingPinField(body);
     validateMoneyFields(body);
     assertOrderDetails(body, 'A marketplace payment intent', { checkoutIntent: true });
     return this.api.request('POST', `${BASE}/marketplace/intents`, body, {
@@ -131,6 +140,24 @@ class PaymentClient {
    * connected providers can take the payment the gateway answers 422
    * `payment.provider.none_eligible` (`details.candidates[]`) and nothing is
    * charged.
+   */
+  /** Lists available reward programmes without creating or charging a payment. */
+  async listCardRewards(request) {
+    return this.api.request('POST', `${BASE}/direct/rewards/options`, cardRewardsRequest(toPlain(request)), { stepUp: true });
+  }
+
+  /** Queries a card-bound, expiring reward selection. Keep the response server-side. */
+  async queryCardRewards(request) {
+    return this.api.request('POST', `${BASE}/direct/rewards/query`, cardRewardsRequest(toPlain(request), true), { stepUp: true });
+  }
+
+  /**
+   * `POST /payments/direct/payment` (see the comment above `listCardRewards`).
+   * `routing` (`DirectMethodPaymentRequest.withRouting()`) pins the payment to
+   * a provider or one of your connections: `STRICT` answers 422
+   * `payment.routing.pin_not_eligible` (`details.reason`) when the target
+   * cannot take it, `PREFER` falls back to normal routing. A pinned payment's
+   * response carries `data.routing` (`requested`, `outcome`, `reason`).
    */
   async directMethodPayment(request, idempotencyKey = null) {
     const body = toPlain(request);
@@ -276,10 +303,14 @@ class PaymentClient {
 
   /**
    * `POST /bin/installments`. A raw `enabledInstallments` follows the rules of
-   * `InstallmentOptionsRequest.withEnabledInstallments()`.
+   * `InstallmentOptionsRequest.withEnabledInstallments()`. With `routing` the
+   * table is computed for the pinned target; charge with the same `routing`
+   * (another pin answers 422 `installment.quote.pin_mismatch`).
    */
   installmentOptions(request) {
-    return this.api.request('POST', '/api/v1/bin/installments', withSortedEnabledInstallments(toPlain(request)));
+    const body = withSortedEnabledInstallments(toPlain(request));
+    assertRoutingPinField(body);
+    return this.api.request('POST', '/api/v1/bin/installments', body);
   }
 
   cardTaxonomy() {
@@ -467,6 +498,7 @@ function assertDirectMethodPaymentPayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new ConfigurationError('A direct method payment needs a body. Use DirectMethodPaymentRequest to build it.');
   }
+  assertRewardSelection(payload);
   assertNoRemovedAmountFields(payload);
   validateMoneyFields(payload);
   const unknown = Object.keys(payload).filter((key) => !DIRECT_METHOD_PAYMENT_FIELDS.includes(key));
@@ -498,6 +530,11 @@ function assertDirectMethodPaymentPayload(payload) {
   if (method === PaymentMethod.BANK_TRANSFER && Object.prototype.hasOwnProperty.call(payload.bankTransfer ?? {}, 'providerCode')) {
     throw new ConfigurationError('paymentMethod BANK_TRANSFER takes no providerCode in the bankTransfer block.');
   }
+  const ownBlockValue = method === PaymentMethod.CARD ? null : payload[ownBlock];
+  assertRoutingPinField(payload, 'routing', {
+    paymentMethod: method,
+    blockProviderCode: ownBlockValue && typeof ownBlockValue === 'object' ? ownBlockValue.providerCode ?? null : null,
+  });
   if (Object.prototype.hasOwnProperty.call(payload, 'preauth')) requirePreauth(payload.preauth);
   if (Object.prototype.hasOwnProperty.call(payload, 'force3D') && typeof payload.force3D !== 'boolean') {
     throw new ConfigurationError(`force3D must be a boolean; got ${JSON.stringify(payload.force3D)}.`);

@@ -23,6 +23,7 @@ const {
   SubscriptionPlanChangeBehavior,
   SubscriptionPortalSdkMode,
 } = require('./subscriptions-values');
+const { requireRoutingPin } = require('../payment/routing-pin-values');
 
 const call = (api, name, options) => sendRoute(api, SUBSCRIPTION_ROUTES, name, options);
 
@@ -57,9 +58,15 @@ class SubscriptionsClient {
   }
 
   /**
-   * `{ customerId, planId, paymentCardId?, paymentMethodId?, collectionMethod?, … }`.
+   * `{ customerId, planId, paymentCardId?, paymentMethodId?, collectionMethod?, routing?, … }`.
    * The `Idempotency-Key` is required (argument or `request.idempotencyKey`);
    * it is also sent in the body.
+   *
+   * `routing` (`{ providerCode?, credentialId?, mode? }`, `RoutingPinMode`)
+   * is stored on the subscription and sent with every period charge and
+   * retry. These charges run without the buyer, so there is no 3D Secure step:
+   * a `STRICT` target that cannot charge without 3D Secure answers 422
+   * `payment.routing.pin_not_eligible` and the charge is not retried daily.
    */
   async create(request, idempotencyKey = null) {
     const body = { ...plainObject(request, 'create request') };
@@ -70,6 +77,7 @@ class SubscriptionsClient {
     }
     for (const field of ['chargeOnCreate', 'skipTrial']) booleanField(body, field);
     if (body.metadata !== undefined && body.metadata !== null) plainObject(body.metadata, 'metadata');
+    if (body.routing !== undefined && body.routing !== null) body.routing = requireRoutingPin(body.routing);
     return unwrap(await call(this.api, 'create', { body, idempotencyKey: key }));
   }
 
@@ -111,6 +119,28 @@ class SubscriptionsClient {
       body.behavior = checkValue('behavior', Object.values(SubscriptionPlanChangeBehavior), String(body.behavior).toUpperCase());
     }
     return unwrap(await call(this.api, 'changePlan', { params: { subscriptionId }, body, idempotencyKey: key }));
+  }
+
+  /**
+   * Changes the routing pin of the subscription's charges
+   * (`POST …/subscriptions/:id/routing`). `routing` is a pin
+   * (`{ providerCode?, credentialId?, mode? }`) or `null` to remove it
+   * (normal routing); `reason` (≤ 500 characters) goes to the audit trail.
+   * The block mark (`routing.blocked`) is cleared and an open invoice held
+   * by the old pin is charged again in the next retry round. Returns the
+   * subscription.
+   */
+  async updateRouting(subscriptionId, routing, { reason } = {}) {
+    if (routing === undefined) {
+      throw new ConfigurationError('updateRouting needs routing: a pin such as { credentialId, mode: \'STRICT\' }, or null to remove the pin.');
+    }
+    const body = { routing: routing === null ? null : requireRoutingPin(routing) };
+    const text = optionalText(reason, 'reason');
+    if (text !== undefined && text !== null) {
+      if (text.length > 500) throw new ConfigurationError('reason must be at most 500 characters.');
+      body.reason = text;
+    }
+    return unwrap(await call(this.api, 'updateRouting', { params: { subscriptionId }, body, nullFields: ['routing'] }));
   }
 
   /** Audit trail of a subscription; filters `limit`, `pageToken`. */

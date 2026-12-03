@@ -37,6 +37,8 @@ const FraudEvents = Object.freeze({
    * from the console. Reports requested manually do not send this event.
    */
   REPORT_READY: 'fraud.report.ready',
+  /** A UK APP claim obligation (receiving-firm notice, reimbursement, hard close) is due soon or overdue. */
+  UK_CLAIM_DEADLINE: 'fraud.uk_claim.deadline',
 });
 
 /** Every fraud webhook event type, in catalogue order. */
@@ -48,6 +50,7 @@ const FRAUD_EVENT_TYPES = Object.freeze([
   FraudEvents.SERVICE_DEGRADED,
   FraudEvents.SERVICE_RECOVERED,
   FraudEvents.REPORT_READY,
+  FraudEvents.UK_CLAIM_DEADLINE,
 ]);
 
 /** Decision outcomes returned by the decision endpoint. */

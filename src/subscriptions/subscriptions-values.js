@@ -120,8 +120,24 @@ const SubscriptionEvents = freeze({
   PENDING_CHANGE_APPLIED: 'subscription.pending_change_applied',
   PAYMENT_CARD_SWAPPED: 'subscription.payment_card_swapped',
   PAYMENT_METHOD_LOST: 'subscription.payment_method_lost',
+  /**
+   * A charge stopped because of the subscription's routing pin (`STRICT`
+   * target cannot take it). `data`: `SUBSCRIPTION_ROUTING_PIN_BLOCKED_FIELDS`.
+   * The subscription waits in `PAST_DUE` (it is not canceled and does not
+   * become `UNPAID`); the invoice is not retried automatically. Change the
+   * pin with `updateRouting()` (the open invoice is charged again in the next
+   * retry round) or, once the connection is fixed, retry the invoice with
+   * `invoices.retryCharge()`. Sent once per block (the same block again is
+   * not sent twice).
+   */
+  ROUTING_PIN_BLOCKED: 'subscription.routing_pin_blocked',
   INVOICE_CREATED: 'invoice.created',
   INVOICE_PAID: 'invoice.paid',
+  /**
+   * `data.retryable: false` (with `nextRetryAt: null`): the charge stopped
+   * because of the routing pin and is not retried automatically
+   * (`errorCode` is the `payment.routing.*` code).
+   */
   INVOICE_PAYMENT_FAILED: 'invoice.payment_failed',
   INVOICE_VOIDED: 'invoice.voided',
   CARD_ADDED: 'card.added',
@@ -133,6 +149,27 @@ const SubscriptionEvents = freeze({
 });
 
 const SUBSCRIPTION_EVENT_TYPES = freeze(Object.values(SubscriptionEvents));
+
+/**
+ * Fields of a subscription's `routing` (read model; only on a subscription
+ * with a pin): `requested` (`{ providerCode, credentialId, mode }`, a field
+ * not given is `null`) and `blocked` (`SUBSCRIPTION_ROUTING_BLOCK_FIELDS`, or
+ * `null` when charges are not stopped by the pin).
+ */
+const SUBSCRIPTION_ROUTING_FIELDS = freeze(['requested', 'blocked']);
+
+/**
+ * Fields of `routing.blocked`: `code` (the `payment.routing.*` error code),
+ * `reason` (a `RoutingPinReason` value or `null`) and `at` (ISO-8601).
+ */
+const SUBSCRIPTION_ROUTING_BLOCK_FIELDS = freeze(['code', 'reason', 'at']);
+
+/**
+ * Fields of the `subscription.routing_pin_blocked` event `data`. `routing` is
+ * the pin (`{ providerCode, credentialId, mode }`), `code` and `reason` as in
+ * `SUBSCRIPTION_ROUTING_BLOCK_FIELDS`, `blockedAt` ISO-8601.
+ */
+const SUBSCRIPTION_ROUTING_PIN_BLOCKED_FIELDS = freeze(['subscriptionId', 'invoiceId', 'routing', 'code', 'reason', 'blockedAt']);
 
 const SUBS = '/api/v1/subscriptions';
 const PORTAL_PANEL = '/api/panel/v1/subscriptions/portal';
@@ -151,6 +188,7 @@ const SUBSCRIPTION_ROUTES = freeze({
     optional: [
       'paymentCardId', 'paymentMethodId', 'collectionMethod', 'priceUpdatePolicy', 'entitlementPolicy',
       'billingTimezone', 'startsAt', 'chargeOnCreate', 'billingCycleAnchorOverride', 'skipTrial', 'metadata',
+      'routing',
     ],
   }),
   get: route('GET', `${SUBS}/subscriptions/:subscriptionId`),
@@ -163,6 +201,8 @@ const SUBSCRIPTION_ROUTES = freeze({
     required: ['newPlanId'],
     optional: ['behavior', 'reason', 'idempotencyKey'],
   }),
+  // `routing: null` removes the pin; the key is required (an empty body is 400).
+  updateRouting: route('POST', `${SUBS}/subscriptions/:subscriptionId/routing`, { required: ['routing'], optional: ['reason'] }),
   auditLogs: route('GET', `${SUBS}/subscriptions/:subscriptionId/audit-logs`, { query: ['limit', 'pageToken'] }),
 
   'plans.create': route('POST', `${SUBS}/plans`, {
@@ -288,6 +328,9 @@ module.exports = {
   SubscriptionEvents,
   SUBSCRIPTION_EVENT_TYPES,
   SUBSCRIPTION_BILLING_RULE_FIELDS,
+  SUBSCRIPTION_ROUTING_FIELDS,
+  SUBSCRIPTION_ROUTING_BLOCK_FIELDS,
+  SUBSCRIPTION_ROUTING_PIN_BLOCKED_FIELDS,
   SUBSCRIPTION_ROUTES,
   isSubscriptionActive,
   isSubscriptionTerminal,

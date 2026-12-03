@@ -4,6 +4,7 @@ const { ConfigurationError, ApiError } = require('../errors');
 const { assertOrderDetails } = require('../payment/order-details-values');
 const { minor, validateMoneyFields } = require('../money');
 const { toPlain, assertNoRemovedAmountFields, requirePreauth } = require('../payment/dto');
+const { assertRoutingPinField } = require('../payment/routing-pin-values');
 const {
   sendRoute,
   checkValue,
@@ -62,6 +63,7 @@ class MarketplaceClient {
   async createCheckoutIntent(request, sellers, multiSellerPolicy = MarketplaceMultiSellerPolicy.ALL_OR_NOTHING, idempotencyKey = null) {
     const body = splitBody(plainObject(toPlain(request), 'createCheckoutIntent request'), sellers, multiSellerPolicy);
     assertOrderDetails(body, 'A marketplace payment intent', { checkoutIntent: true });
+    assertRoutingPinField(body);
     const response = await call(this.api, 'createCheckoutIntent', { body, idempotencyKey });
     const intent = mergeRoot(response);
     if (!text(intent.token) && !text(intent.checkoutFormContent)) {
@@ -84,6 +86,7 @@ class MarketplaceClient {
   async chargeMarketplaceCard(payload, threeDS = false, idempotencyKey = null) {
     const body = plainObject(toPlain(payload), 'chargeMarketplaceCard payload');
     assertChargeAmount(body);
+    assertRoutingPinField(body);
     return call(this.api, threeDS ? 'chargeMarketplaceCard3d' : 'chargeMarketplaceCard2d', { body, idempotencyKey });
   }
 

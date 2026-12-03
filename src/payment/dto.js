@@ -1,4 +1,6 @@
 'use strict';
+const { rewardSelection } = require('./card-reward-values');
+const { requireRoutingPin } = require('./routing-pin-values');
 
 const { minor, validateMoneyFields } = require('../money');
 
@@ -144,6 +146,13 @@ class CreateIntentRequest {
   withBillingAddress(value) { this.payload.billingAddress = toPlain(value); return this; }
   withShippingAddress(value) { this.payload.shippingAddress = toPlain(value); return this; }
   withBasketItems(value) { this.payload.basketItems = value.map(toPlain); return this; }
+  /**
+   * Pins the payment to a provider and/or one of your connections:
+   * `{ providerCode?, credentialId?, mode? }` (`RoutingPinMode.PREFER`, the
+   * default, or `STRICT`). The pin is written to the intent; the browser never
+   * sees it. `STRICT`: the form offers only the methods the target supports.
+   */
+  withRouting(value) { this.payload.routing = requireRoutingPin(value); return this; }
   withMetadata(value) { this.payload.metadata = value; return this; }
 
   toJSON() {
@@ -283,6 +292,12 @@ class DirectMethodPaymentRequest {
     return this;
   }
 
+  /** Attach the exact reward amount approved by the buyer. */
+  withCardRewardSelection(selectionId, amountMinor) {
+    this.payload.cardRewardSelection = rewardSelection(selectionId, amountMinor);
+    return this;
+  }
+
   /** Card only. `true` charges with 3D Secure: the response carries a `REDIRECT` action. */
   withForce3D(value) {
     if (typeof value !== 'boolean') throw new ConfigurationError(`force3D must be a boolean; got ${JSON.stringify(value)}.`);
@@ -313,6 +328,16 @@ class DirectMethodPaymentRequest {
     this.payload.basketItems = value.map(toPlain);
     return this;
   }
+  /**
+   * Pins the payment to a provider and/or one of your connections:
+   * `{ providerCode?, credentialId?, mode? }`. Card: `STRICT` uses only the
+   * target (422 `payment.routing.pin_not_eligible` when it cannot take the
+   * payment, nothing is charged); `PREFER` (default) falls back to normal
+   * routing. Other methods: the block's `providerCode` stays strict and must
+   * equal `routing.providerCode` when both are sent; `mode` applies to the
+   * connection choice. Not for `BANK_TRANSFER`.
+   */
+  withRouting(value) { this.payload.routing = requireRoutingPin(value); return this; }
   withMetadata(value) { this.payload.metadata = value; return this; }
 
   toJSON() {
@@ -336,6 +361,15 @@ class DirectMethodPaymentRequest {
       throw new ConfigurationError('A promissory-note plan can only be sent with paymentMethod PROMISSORY_NOTE.');
     }
     assertShoppingLoanBasket(this.paymentMethod, this.payload.basketItems);
+    if (this.payload.routing !== undefined) {
+      if (this.paymentMethod === PaymentMethod.BANK_TRANSFER) {
+        throw new ConfigurationError('paymentMethod BANK_TRANSFER takes no routing: the platform picks its single provider.');
+      }
+      if (this.paymentMethod !== PaymentMethod.CARD && block.providerCode !== undefined
+        && this.payload.routing.providerCode !== undefined && this.payload.routing.providerCode !== block.providerCode) {
+        throw new ConfigurationError(`routing.providerCode (${this.payload.routing.providerCode}) must equal the method block's providerCode (${block.providerCode}).`);
+      }
+    }
     return compact({
       paymentMethod: this.paymentMethod,
       ...this.payload,
@@ -361,6 +395,12 @@ class InstallmentOptionsRequest {
     this.payload.enabledInstallments = requireEnabledInstallments(counts);
     return this;
   }
+  /**
+   * The same `routing` you will charge with: the table is computed for the
+   * pinned target (`STRICT`: only the installments it is authorized for) and
+   * the quote token is bound to the pin.
+   */
+  withRouting(value) { this.payload.routing = requireRoutingPin(value); return this; }
 
   toJSON() {
     validateMoneyFields(this.payload);
@@ -623,7 +663,8 @@ class CreatePaymentLinkRequest {
     if (!Array.isArray(enabledInstallments) || enabledInstallments.length > 0) {
       checkout.enabledInstallments = requireEnabledInstallments(enabledInstallments, 'checkout.enabledInstallments');
     }
-    this.payload.checkout = checkout;
+    const routing = this.payload.checkout && this.payload.checkout.routing;
+    this.payload.checkout = routing ? { ...checkout, routing } : checkout;
     return this;
   }
 
@@ -634,6 +675,20 @@ class CreatePaymentLinkRequest {
   withCampaign(value) { this.payload.campaign = String(value); return this; }
   withAgentCode(value) { this.payload.agentCode = String(value); return this; }
   withMerchantNotifyEmails(values) { this.payload.merchantNotifyEmails = requireStringArray(values, 'merchantNotifyEmails'); return this; }
+
+  /**
+   * Pins every payment of the link to a provider and/or one of your
+   * connections (`{ providerCode?, credentialId?, mode? }`), sent as
+   * `checkout.routing`; the payment page never shows it. An update changes it
+   * with the whole `checkout` object. The connection must be in the link's
+   * environment (otherwise 400 `payment.routing.pin_mismatch`, `details.mismatch`
+   * `ENVIRONMENT`). A target in maintenance or inactive does not stop the
+   * link: a `STRICT` pin is checked when the buyer pays.
+   */
+  withRouting(value) {
+    this.payload.checkout = { ...(this.payload.checkout || {}), routing: requireRoutingPin(value, 'checkout.routing') };
+    return this;
+  }
 
   /** Up to 20 string key/value pairs returned to you in webhooks. */
   withMetadata(value) { this.payload.metadata = stringRecord(value, 'metadata'); return this; }

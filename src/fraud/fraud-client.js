@@ -2,6 +2,7 @@
 
 const { ConfigurationError } = require('../errors');
 const { toEvaluateBody } = require('./evaluate-request');
+const { toUkClaimBody, toActorId } = require('./uk-claim-request');
 
 const BASE = '/api/v1/fraud';
 
@@ -129,11 +130,41 @@ class FraudDecisionsClient {
   }
 }
 
+/**
+ * UK APP reimbursement claims.
+ *
+ * Opening a claim is the only claim action available with an API key; the
+ * assessment, approval, milestones and clock stops are done in the panel.
+ */
+class FraudUkClaimsClient {
+  constructor(api) {
+    this.api = api;
+  }
+
+  /**
+   * Records a UK APP reimbursement claim and returns the claim view (`id`,
+   * `caseId`, `regime`, `claimState`, `amounts`, `deadlines`, `deadlineAlerts`,
+   * `channel: "api"`).
+   *
+   * `actorId` is sent as `X-Actor-Id`: the analyst recording the claim. It is
+   * required with an API key and is stored as your declaration. Sending the
+   * same `externalClaimRef` again returns the existing claim.
+   *
+   * @param {object} claim
+   * @param {{actorId: string}} options
+   */
+  async open(claim, options = {}) {
+    const actorId = toActorId(options.actorId);
+    return unwrap(await this.api.request('POST', `${BASE}/uk-claims`, toUkClaimBody(claim), { actorId }));
+  }
+}
+
 class FraudClient {
   constructor(api) {
     this.api = api;
     this.events = new FraudEventsClient(api);
     this.decisions = new FraudDecisionsClient(api);
+    this.ukClaims = new FraudUkClaimsClient(api);
   }
 
   /**
@@ -148,4 +179,4 @@ class FraudClient {
   }
 }
 
-module.exports = { FraudClient, FraudEventsClient, FraudDecisionsClient };
+module.exports = { FraudClient, FraudEventsClient, FraudDecisionsClient, FraudUkClaimsClient };

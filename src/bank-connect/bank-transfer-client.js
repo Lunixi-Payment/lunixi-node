@@ -14,6 +14,9 @@ const {
   BANK_TRANSFER_RECEIVER_NAME_MAX,
   BANK_TRANSFER_IBAN_MAX,
   BANK_TRANSFER_PAYMENT_PURPOSE_PATTERN,
+  BANK_TRANSFER_RECEIVER_FIELDS,
+  BANK_TRANSFER_RECIPIENT_NICKNAME_MAX,
+  BANK_TRANSFER_RECIPIENT_SEARCH_MAX,
   BANK_CONNECT_MAX_LIMIT,
 } = require('./bank-connect-values');
 const { paginate, unwrap, toPage } = require('./bank-connect-paging');
@@ -35,8 +38,14 @@ const AMOUNT_FIELDS = new Set(['amountMinor', 'sourceAmountMinor', 'targetAmount
  * With an API key there is no e-mail code: the key's scope, the signature and
  * the source IP approve the transfer, so `create()` answers SUBMITTED and the
  * transfer is queued for the bank. Follow it with `get()` or the
- * `bank_transfer.*` webhooks. The bank chooses the rail (own account, same
- * bank, FAST or EFT); Lunixi does not check the balance — the bank decides.
+ * `bank_transfer.*` webhooks. The rail (own account, same bank, FAST or EFT)
+ * is set when the transfer is created; `preview()` shows it beforehand.
+ * Lunixi does not check the balance — the bank decides.
+ *
+ * The receiver is exactly one of: `receiverIban` (typed IBAN), `recipientId`
+ * (a saved recipient, see `client.bankConnect.transferRecipients`) or
+ * `receiverAccountId` (your own account on the same connection: internal
+ * transfer).
  */
 class BankTransferClient {
   constructor(api) {
@@ -53,12 +62,34 @@ class BankTransferClient {
   }
 
   /**
+   * Route preview: `{ rail, arrival, receiverBank, receiverIbanMasked,
+   * ownAccount, fastStatus, notes }`. Stores nothing and sends nothing to the
+   * bank. `request`: `accountId`, `amountMinor`, exactly one receiver field
+   * (`receiverIban` | `recipientId` | `receiverAccountId`), optional
+   * `currency`. `rail` UNKNOWN: the bank offers no preview; the transfer can
+   * still be sent. Creating the transfer applies the same rule
+   * (`transfer.plannedRail`).
+   */
+  async preview(request) {
+    const body = checkBody('previewTransfer', request);
+    checkReceiver('previewTransfer', body);
+    checkCurrency(body);
+    return unwrap(await invoke(this.api, 'previewTransfer', {}, body));
+  }
+
+  /**
    * Creates an outgoing transfer (HTTP 201): `{ transfer, stepUp, replayed }`.
    *
-   * `request`: `accountId` (source account), `receiverIban` (TR IBAN),
-   * `receiverName` (2–140 characters), `amountMinor` (positive canonical string, minor
-   * units: 150075 = 1,500.75 TRY), optional `currency` (TRY), `paymentPurpose`
-   * and `description` (at most 140 characters).
+   * `request`: `accountId` (source account), exactly one receiver field —
+   * `receiverIban` (TR IBAN), `recipientId` (saved recipient) or
+   * `receiverAccountId` (your own account, internal transfer) —,
+   * `receiverName` (2–140 characters; required with `receiverIban`, otherwise
+   * the saved / account name is used when left out), `amountMinor` (positive
+   * canonical string, minor units: 150075 = 1,500.75 TRY), optional
+   * `currency` (TRY), `paymentPurpose`, `description` (at most 140
+   * characters) and `saveRecipient` (`{ nickname? }`: add or update the
+   * receiver in your saved recipients once the bank accepts the transfer;
+   * ignored with `receiverAccountId`).
    *
    * `idempotencyKey` (8–200 printable ASCII) is generated when left out; the
    * SDK retries a network error or a 5xx with the same key. Keep your own key
@@ -89,6 +120,61 @@ class BankTransferClient {
   /** One transfer. 404 `bank_connect.transfer.not_found` for an unknown id. */
   async get(transferId) {
     return unwrap(await invoke(this.api, 'getTransfer', { transferId: requireId(transferId, 'transferId') }));
+  }
+}
+
+/**
+ * Saved recipients — `client.bankConnect.transferRecipients`
+ * (`/api/v1/bank-connect/transfer-recipients`, product BANK_CONNECT).
+ *
+ * Same scope and IP allowlist rule as transfers. The full IBAN is never
+ * returned (only `ibanMasked`); send money to a saved recipient with
+ * `transfers.create({ recipientId, ... })`. One recipient per IBAN and
+ * environment: creating an existing IBAN is 409
+ * `bank_connect.transfer.recipient_exists` (`details.recipientId`).
+ */
+class BankTransferRecipientClient {
+  constructor(api) {
+    this.api = api;
+  }
+
+  /** Saved recipients, newest first. Filters: `q` (1–64; name, nickname or bank name), `limit` 1–100, `cursor`. */
+  async list(filters = {}) {
+    return toPage(await invoke(this.api, 'listTransferRecipients', { query: transferQuery(filters, 'listTransferRecipients') }));
+  }
+
+  async *iterate(filters = {}) {
+    yield* paginate((page) => this.list(page), filters);
+  }
+
+  /** Adds a recipient (HTTP 201). `request`: `iban` (TR IBAN), `name` (2–140), optional `nickname` (at most 64). */
+  async create(request) {
+    const body = checkBody('createTransferRecipient', request);
+    checkName('name', body.name);
+    if (body.nickname !== undefined) checkNickname(body.nickname);
+    return unwrap(await invoke(this.api, 'createTransferRecipient', {}, body));
+  }
+
+  /**
+   * Changes `name` and/or `nickname`; the IBAN cannot change. `nickname: ''`
+   * removes the nickname (sent as is).
+   */
+  async update(recipientId, changes) {
+    if (changes === null || typeof changes !== 'object' || Array.isArray(changes)) {
+      throw new ConfigurationError('updateTransferRecipient changes must be an object.');
+    }
+    const unknown = Object.keys(changes).filter((key) => key !== 'name' && key !== 'nickname');
+    if (unknown.length > 0) throw new ConfigurationError(`updateTransferRecipient does not accept ${unknown.join(', ')}.`);
+    const body = {};
+    if (changes.name !== undefined) body.name = checkName('name', changes.name);
+    if (changes.nickname !== undefined) body.nickname = checkNickname(changes.nickname);
+    if (Object.keys(body).length === 0) throw new ConfigurationError('updateTransferRecipient needs name or nickname.');
+    return unwrap(await invoke(this.api, 'updateTransferRecipient', { recipientId: requireId(recipientId, 'recipientId') }, body));
+  }
+
+  /** Removes a recipient; past transfers are not affected and the IBAN can be added again. Answers `{ deleted: true }`. */
+  async delete(recipientId) {
+    return unwrap(await invoke(this.api, 'deleteTransferRecipient', { recipientId: requireId(recipientId, 'recipientId') }));
   }
 }
 
@@ -205,19 +291,58 @@ function checkBody(routeName, request) {
   return body;
 }
 
-function checkTransferBody(body) {
-  if (body.receiverIban.length > BANK_TRANSFER_IBAN_MAX) {
+/** Exactly one of receiverIban / recipientId / receiverAccountId (the gateway answers 400 receiver.exactly_one_required). */
+function checkReceiver(routeName, body) {
+  const given = BANK_TRANSFER_RECEIVER_FIELDS.filter((key) => body[key] !== undefined);
+  if (given.length !== 1) {
+    throw new ConfigurationError(`${routeName} takes exactly one of ${BANK_TRANSFER_RECEIVER_FIELDS.join(', ')}.`);
+  }
+  const field = given[0];
+  body[field] = requireText(field, body[field]);
+  if (field === 'receiverIban' && body.receiverIban.length > BANK_TRANSFER_IBAN_MAX) {
     throw new ConfigurationError(`'receiverIban' must be at most ${BANK_TRANSFER_IBAN_MAX} characters.`);
   }
-  const nameLength = [...body.receiverName].length;
-  if (nameLength < BANK_TRANSFER_RECEIVER_NAME_MIN || nameLength > BANK_TRANSFER_RECEIVER_NAME_MAX) {
-    throw new ConfigurationError(`'receiverName' must be ${BANK_TRANSFER_RECEIVER_NAME_MIN}-${BANK_TRANSFER_RECEIVER_NAME_MAX} characters.`);
+  return field;
+}
+
+function checkCurrency(body) {
+  if (body.currency === undefined) return;
+  const currency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : '';
+  if (!CURRENCY_PATTERN.test(currency)) throw new ConfigurationError("'currency' must be an ISO 4217 code such as TRY.");
+  body.currency = currency;
+}
+
+function checkName(field, value) {
+  const name = requireText(field, value);
+  const length = [...name].length;
+  if (length < BANK_TRANSFER_RECEIVER_NAME_MIN || length > BANK_TRANSFER_RECEIVER_NAME_MAX) {
+    throw new ConfigurationError(`'${field}' must be ${BANK_TRANSFER_RECEIVER_NAME_MIN}-${BANK_TRANSFER_RECEIVER_NAME_MAX} characters.`);
   }
-  if (body.currency !== undefined) {
-    const currency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : '';
-    if (!CURRENCY_PATTERN.test(currency)) throw new ConfigurationError("'currency' must be an ISO 4217 code such as TRY.");
-    body.currency = currency;
+  return name;
+}
+
+function checkNickname(value) {
+  if (typeof value !== 'string' || [...value.trim()].length > BANK_TRANSFER_RECIPIENT_NICKNAME_MAX) {
+    throw new ConfigurationError(`'nickname' must be a string of at most ${BANK_TRANSFER_RECIPIENT_NICKNAME_MAX} characters.`);
   }
+  return value.trim();
+}
+
+function checkTransferBody(body) {
+  const receiver = checkReceiver('createTransfer', body);
+  if (receiver === 'receiverIban' && body.receiverName === undefined) {
+    throw new ConfigurationError("createTransfer requires receiverName with receiverIban.");
+  }
+  if (body.receiverName !== undefined) body.receiverName = checkName('receiverName', body.receiverName);
+  if (body.saveRecipient !== undefined) {
+    const save = body.saveRecipient;
+    if (save === null || typeof save !== 'object' || Array.isArray(save)
+      || Object.keys(save).some((key) => key !== 'nickname')) {
+      throw new ConfigurationError("'saveRecipient' must be an object with an optional nickname.");
+    }
+    body.saveRecipient = save.nickname === undefined || save.nickname === '' ? {} : { nickname: checkNickname(save.nickname) };
+  }
+  checkCurrency(body);
   if (body.paymentPurpose !== undefined
     && (typeof body.paymentPurpose !== 'string' || !BANK_TRANSFER_PAYMENT_PURPOSE_PATTERN.test(body.paymentPurpose))) {
     throw new ConfigurationError("'paymentPurpose' must be a code from listPurposes() (letters, digits, underscore; at most 64).");
@@ -287,6 +412,11 @@ function filterValue(key, value, routeName) {
     }
     case 'accountId':
       return requireId(value, 'accountId');
+    case 'q':
+      if (typeof value !== 'string' || value.trim() === '' || value.trim().length > BANK_TRANSFER_RECIPIENT_SEARCH_MAX) {
+        throw new ConfigurationError(`'q' must be 1-${BANK_TRANSFER_RECIPIENT_SEARCH_MAX} characters.`);
+      }
+      return value.trim();
     case 'createdFrom':
     case 'createdTo':
       if (value instanceof Date) {
@@ -300,4 +430,4 @@ function filterValue(key, value, routeName) {
   }
 }
 
-module.exports = { BankTransferClient, BankFxClient };
+module.exports = { BankTransferClient, BankFxClient, BankTransferRecipientClient };

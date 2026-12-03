@@ -257,7 +257,7 @@ test('value sets match the gateway', () => {
     'TRANSFER_IN', 'TRANSFER_OUT', 'INTERNAL_IN', 'INTERNAL_OUT', 'POS_SETTLEMENT', 'POS_SETTLEMENT_REFUND', 'FEE', 'TAX',
     'CASH_IN', 'CASH_OUT', 'CARD', 'LOAN', 'FX', 'INTEREST', 'OTHER',
   ]);
-  assert.deepEqual(Object.values(BankCapability), ['ACCOUNT_LIST', 'BALANCE', 'TRANSACTIONS', 'OUTGOING_TRANSFER', 'FX_EXCHANGE']);
+  assert.deepEqual(Object.values(BankCapability), ['ACCOUNT_LIST', 'BALANCE', 'TRANSACTIONS', 'OUTGOING_TRANSFER', 'FX_EXCHANGE', 'POS_ACQUIRING']);
   assert.deepEqual(Object.values(BankAvailability), ['AVAILABLE', 'COMING_SOON']);
   assert.deepEqual(Object.values(BankSyncStatus), ['QUEUED', 'SCHEDULED']);
   assert.deepEqual(Object.values(BankConnectEvents), ['bank_account.transaction.received']);

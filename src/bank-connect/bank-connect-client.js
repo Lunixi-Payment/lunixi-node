@@ -14,7 +14,8 @@ const {
   BANK_CONNECT_BOOKED_RANGE_MAX_DAYS,
 } = require('./bank-connect-values');
 const { paginate, unwrap, toPage } = require('./bank-connect-paging');
-const { BankTransferClient, BankFxClient } = require('./bank-transfer-client');
+const { BankTransferClient, BankFxClient, BankTransferRecipientClient } = require('./bank-transfer-client');
+const { BankPosClient } = require('./bank-pos-client');
 
 const BASE = '/api/v1/bank-connect';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -39,7 +40,8 @@ const CURRENCY_PATTERN = /^[A-Z]{3}$/;
  *
  * Money movement lives on two sub-clients, available when the connection
  * offers it (`capabilities` has OUTGOING_TRANSFER / FX_EXCHANGE): `transfers`
- * (`BankTransferClient`) and `fx` (`BankFxClient`). They need the
+ * (`BankTransferClient`), `fx` (`BankFxClient`) and the saved recipients of
+ * transfers, `transferRecipients` (`BankTransferRecipientClient`). They need the
  * `bank-connect:transfer` scope and a key with an IP allowlist.
  *
  * Responses are the envelope's `data`, unwrapped. List calls return
@@ -55,6 +57,10 @@ class BankConnectClient {
     this.transfers = new BankTransferClient(api);
     /** Currency exchange between two of your accounts on one connection (`bank-connect:transfer`). */
     this.fx = new BankFxClient(api);
+    /** Saved transfer recipients ("my recipients"; `bank-connect:transfer`). */
+    this.transferRecipients = new BankTransferRecipientClient(api);
+    /** The bank's merchant (POS) records, on connections with `POS_ACQUIRING`. */
+    this.posAccounts = new BankPosClient(api);
   }
 
   /** The bank catalogue: whether each bank can be connected and what is read from it. */

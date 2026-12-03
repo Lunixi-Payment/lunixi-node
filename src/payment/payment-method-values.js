@@ -122,6 +122,8 @@ const DIRECT_METHOD_PAYMENT_FIELDS_WITHOUT_BLOCKS = [
   'installment',
   'installmentQuoteToken',
   'force3D',
+  'cardRewardSelection',
+  'routing',
   'metadata',
 ];
 
@@ -152,7 +154,7 @@ const SHOPPING_LOAN_MAX_BASKET_ITEMS = 100;
 const DIRECT_METHOD_PAYMENT_FIELDS = Object.freeze([...DIRECT_METHOD_PAYMENT_FIELDS_WITHOUT_BLOCKS, ...METHOD_BLOCK_FIELDS]);
 
 /** Fields that belong to a card payment only (`paymentMethod: CARD`). */
-const CARD_ONLY_FIELDS = Object.freeze(['card', 'installment', 'installmentQuoteToken', 'force3D']);
+const CARD_ONLY_FIELDS = Object.freeze(['card', 'installment', 'installmentQuoteToken', 'force3D', 'cardRewardSelection']);
 
 /**
  * Body fields of `POST /payments/{id}/actions/{actionId}/confirm` that a merchant

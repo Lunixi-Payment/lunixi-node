@@ -19,14 +19,17 @@ const { validateWireMoney } = require('./money');
  * Every check runs before anything leaves the process and fails with a
  * `ConfigurationError` that names the field, never its value (card data and
  * document images included).
+ *
+ * A `null` body field is dropped, except the fields named in `nullFields`:
+ * those are sent as an explicit `null` (a required one is then present).
  */
-async function sendRoute(api, routes, name, { params = {}, query, body, idempotencyKey } = {}) {
+async function sendRoute(api, routes, name, { params = {}, query, body, idempotencyKey, nullFields = [] } = {}) {
   const route = routes[name];
   if (!route) throw new Error(`Unknown route ${name}.`);
   const path = fillPath(route.path, params);
   const key = checkIdempotencyKey(name, route.idempotencyKey || 'none', idempotencyKey);
   const filters = query === undefined ? undefined : pickQuery(name, route, query);
-  const payload = buildBody(name, route, body);
+  const payload = buildBody(name, route, body, nullFields);
   const money = moneyContract(route.path);
   if (money) { validateWireMoney(payload); validateWireMoney(filters); }
 
@@ -48,9 +51,13 @@ function fillPath(template, params) {
   return template.replace(/:([A-Za-z]+)/g, (_, name) => encodeURIComponent(requireText(params[name], name)));
 }
 
-function buildBody(name, route, body) {
+function buildBody(name, route, body, nullFields = []) {
   if (route.required || route.optional) {
-    const plain = fields(name, toPlainObject(name, body ?? {}), route.required || [], route.optional || []);
+    const object = toPlainObject(name, body ?? {});
+    const explicitNull = nullFields.filter((key) => Object.prototype.hasOwnProperty.call(object, key) && object[key] === null);
+    const required = (route.required || []).filter((key) => !explicitNull.includes(key));
+    const plain = fields(name, object, required, route.optional || []);
+    for (const key of explicitNull) plain[key] = null;
     return route.optionalBody && Object.keys(plain).length === 0 ? null : plain;
   }
   if (route.free) {

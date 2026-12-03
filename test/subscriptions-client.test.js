@@ -65,7 +65,7 @@ test('values match the PHP constants', () => {
   assert.equal(SubscriptionEvents.TRIAL_WILL_END, 'subscription.trial_will_end');
   assert.equal(SubscriptionEvents.INVOICE_PAYMENT_FAILED, 'invoice.payment_failed');
   assert.equal(SubscriptionEvents.CARD_EXPIRING_SOON, 'card.expiring_soon');
-  assert.equal(Object.keys(SubscriptionEvents).length, 23);
+  assert.equal(Object.keys(SubscriptionEvents).length, 24);
   assert.ok(isSubscriptionActive({ status: 'PAST_DUE' }));
   assert.ok(!isSubscriptionActive('PAUSED'));
   assert.ok(isSubscriptionTerminal('CANCELED'));

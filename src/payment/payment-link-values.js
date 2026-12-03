@@ -151,6 +151,13 @@ const PAYMENT_LINK_SPEC_FIELDS = Object.freeze([
   'metadata',
 ]);
 
+/**
+ * Fields a create body may carry besides `PAYMENT_LINK_SPEC_FIELDS`:
+ * `environment`. An update body does not take it. The routing pin of a link
+ * is `checkout.routing` (create and update).
+ */
+const PAYMENT_LINK_CREATE_ONLY_FIELDS = Object.freeze(['environment']);
+
 /** Fixed when the link is created; an update that names one answers 422 `payment_link.link.immutable_field`. */
 const PAYMENT_LINK_IMMUTABLE_FIELDS = Object.freeze(['usage', 'amountMode', 'currency']);
 
@@ -174,6 +181,7 @@ module.exports = {
   PaymentLinkLocale,
   PaymentLinkImageContentType,
   PAYMENT_LINK_SPEC_FIELDS,
+  PAYMENT_LINK_CREATE_ONLY_FIELDS,
   PAYMENT_LINK_IMMUTABLE_FIELDS,
   IDEMPOTENCY_KEY_PATTERN,
   ASSET_ID_PATTERN,

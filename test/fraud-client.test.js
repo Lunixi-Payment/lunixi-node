@@ -228,6 +228,7 @@ test('fraud webhook event types are the six platform catalogue keys, no internal
     'fraud.service.degraded',
     'fraud.service.recovered',
     'fraud.report.ready',
+    'fraud.uk_claim.deadline',
   ]);
   assert.equal(FraudEvents.FLOW_ASYNC_COMPLETED, 'fraud.flow.async_completed');
   for (const key of FRAUD_EVENT_TYPES) {
@@ -239,3 +240,52 @@ test('only standalone is a declarable integration mode', () => {
   assert.equal(fraud.INTEGRATION_MODE_STANDALONE, 'standalone');
   assert.deepEqual(fraud.CHANNEL_VALUES, ['merchant_form', 'standalone_api']);
 });
+
+const ukClaim = () => ({
+  role: 'sending',
+  reportedAt: '2026-11-24T09:15:00Z',
+  externalClaimRef: 'RCMS-2026-000123',
+  payerType: 'individual',
+  scamType: 'impersonation_bank_police',
+  payments: [{ executedAt: '2026-11-23T16:02:00Z', amountMinor: '250000', scheme: 'faster_payments', receivingPspCode: '040004' }],
+});
+
+test('ukClaims.open posts the claim with X-Actor-Id and unwraps the envelope', async () => {
+  const { client, calls } = makeClient(() => jsonResponse(201, {
+    success: true,
+    data: { id: 'claim_1', caseId: 'case_1', regime: 'UK_APP_FPS', claimState: 'open', channel: 'api', deadlineAlerts: [] },
+  }));
+  const claim = await client.fraud.ukClaims.open(ukClaim(), { actorId: 'analyst.7' });
+  assert.equal(claim.id, 'claim_1');
+  assert.equal(claim.channel, 'api');
+  const call = calls.find((c) => c.url.endsWith('/api/v1/fraud/uk-claims'));
+  assert.equal(call.method, 'POST');
+  assert.equal(call.headers['X-Actor-Id'], 'analyst.7');
+  assert.equal(JSON.parse(call.body).payments[0].amountMinor, '250000');
+});
+
+test('ukClaims.open requires a valid actorId before any request', async () => {
+  const { client, calls } = makeClient(() => jsonResponse(201, { data: {} }));
+  for (const actorId of [undefined, '', 'a:b', 'a b', 'x'.repeat(65)]) {
+    await assert.rejects(() => client.fraud.ukClaims.open(ukClaim(), { actorId }), ConfigurationError);
+  }
+  assert.equal(calls.filter((c) => c.url.endsWith('/uk-claims')).length, 0);
+});
+
+test('ukClaims.open rejects unknown fields, numeric amounts and non-GBP locally', async () => {
+  const { client } = makeClient(() => jsonResponse(201, { data: {} }));
+  const opts = { actorId: 'analyst.7' };
+  await assert.rejects(() => client.fraud.ukClaims.open({ ...ukClaim(), merchantId: 'other' }, opts), /merchantId/);
+  const numeric = ukClaim(); numeric.payments[0].amountMinor = 250000;
+  await assert.rejects(() => client.fraud.ukClaims.open(numeric, opts), /minor-unit/);
+  await assert.rejects(() => client.fraud.ukClaims.open({ ...ukClaim(), currency: 'EUR' }, opts), /GBP/);
+  await assert.rejects(() => client.fraud.ukClaims.open({ ...ukClaim(), payments: [] }, opts), /1 to 200/);
+  await assert.rejects(() => client.fraud.ukClaims.open({ ...ukClaim(), role: 'payer' }, opts), /role/);
+});
+
+test('X-Actor-Id is not sent on other fraud calls', async () => {
+  const { client, calls } = makeClient(() => jsonResponse(200, { data: [], pageInfo: {} }));
+  await client.fraud.decisions.list({});
+  assert.equal(calls.find((c) => c.url.includes('/decision-logs')).headers['X-Actor-Id'], undefined);
+});
+

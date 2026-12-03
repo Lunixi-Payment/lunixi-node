@@ -58,6 +58,9 @@ class ApiClient {
 
     for (let attempt = 1; ; attempt += 1) {
       const headers = await this.buildHeaders(upperMethod, signedPath, rawBody, Boolean(options.stepUp), idempotencyKey, accept);
+      // Analyst identity on endpoints that record a person's action (sent only
+      // when the caller passes it; validated by the operation that needs it).
+      if (typeof options.actorId === 'string' && options.actorId !== '') headers['X-Actor-Id'] = options.actorId;
 
       let response;
       try {

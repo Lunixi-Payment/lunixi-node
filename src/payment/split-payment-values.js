@@ -1,4 +1,6 @@
 'use strict';
+const { assertRewardSelection } = require('./card-reward-values');
+const { assertRoutingPinField } = require('./routing-pin-values');
 
 const { minor, validateMoneyFields } = require('../money');
 const { assertOrderDetails } = require('./order-details-values');
@@ -316,15 +318,18 @@ const SPLIT_LEG_BLOCK_FIELDS = Object.freeze(['mobileBilling', 'wallet', 'promis
 const SPLIT_PAYMENT_LEG_FIELDS = Object.freeze([
   'paymentMethod',
   'cardToken',
+  'card',
+  'cardRewardSelection',
   'amount',
   'force3D',
   'installment',
   'installmentQuoteToken',
+  'routing',
   ...SPLIT_LEG_BLOCK_FIELDS,
 ]);
 
 /** Fields that belong to a card leg only. */
-const SPLIT_CARD_LEG_ONLY_FIELDS = Object.freeze(['cardToken', 'force3D', 'installmentQuoteToken']);
+const SPLIT_CARD_LEG_ONLY_FIELDS = Object.freeze(['cardToken', 'card', 'cardRewardSelection', 'force3D', 'installmentQuoteToken']);
 
 /** Body fields of `POST /payments/split/{id}/refund` (gateway `RefundSplitPaymentDto`). */
 const SPLIT_REFUND_FIELDS = Object.freeze(['amount', 'reason']);
@@ -400,7 +405,13 @@ function requireSplitPaymentId(value) {
 }
 
 function assertCardLeg(leg, path) {
-  requireBoundedText(leg.cardToken, `${path}.cardToken`, SPLIT_CARD_TOKEN_MAX_LENGTH);
+  assertRewardSelection(leg);
+  if (given(leg.card)) {
+    if (given(leg.cardToken) || !isPlainObject(leg.card) || !leg.card.cardNumber || !leg.card.expireMonth || !leg.card.expireYear || !leg.card.cvcNumber)
+      throw new ConfigurationError(`${path} requires either a new card or a stored card token.`);
+    if (Object.keys(leg.card).some(key => !['cardHolderName', 'cardNumber', 'expireMonth', 'expireYear', 'cvcNumber'].includes(key)))
+      throw new ConfigurationError(`${path}.card contains unsupported fields.`);
+  } else requireBoundedText(leg.cardToken, `${path}.cardToken`, SPLIT_CARD_TOKEN_MAX_LENGTH);
   const block = SPLIT_LEG_BLOCK_FIELDS.find((field) => given(leg[field]));
   if (block) throw new ConfigurationError(`${path} is a card leg and cannot carry the '${block}' block.`);
   if (given(leg.force3D) && typeof leg.force3D !== 'boolean') {
@@ -489,11 +500,14 @@ function assertSplitPaymentPayload(body) {
     sum += BigInt(requirePositiveInteger(leg.amount, `${path}.amount`));
     if (isCardLeg(leg)) {
       assertCardLeg(leg, path);
-      if (cardTokens.has(leg.cardToken)) throw new ConfigurationError(`${path}: the same card is used in more than one leg.`);
-      cardTokens.add(leg.cardToken);
+      assertRoutingPinField(leg, `${path}.routing`, { paymentMethod: PaymentMethod.CARD });
+      const identity = leg.cardToken || `new:${leg.card.cardNumber}`;
+      if (cardTokens.has(identity)) throw new ConfigurationError(`${path}: the same card is used in more than one leg.`);
+      cardTokens.add(identity);
       return;
     }
     const providerCode = assertMethodLeg(leg, path);
+    assertRoutingPinField(leg, `${path}.routing`, { paymentMethod: leg.paymentMethod, blockProviderCode: providerCode });
     if (providers.has(providerCode)) throw new ConfigurationError(`${path}: provider ${providerCode} is used in more than one leg; one leg per provider.`);
     providers.add(providerCode);
   });

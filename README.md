@@ -663,6 +663,96 @@ try {
   entries, analyst decisions and case assignment (permissions an API key does
   not carry), list-source syncs.
 
+### Country risk and website screening
+
+`screenName` also takes `nationality` and `residenceCountry` (a person) and
+`registrationCountry` (an organization), ISO 3166-1 alpha-2. They are compared
+only with the country risk lists (`SanctionJurisdictionListCode`): the FATF
+call-for-action list turns an `allow` into a `review`
+(`decisionReasonCode: 'REVIEW_HIGH_RISK_JURISDICTION'`), the FATF
+increased-monitoring list and the EU high-risk third countries are information
+only. A country never blocks. Name matching does not read these fields; `country`
+works as before.
+
+```js
+const { SanctionJurisdictionRiskEffect } = require('@lunixi/node-sdk');
+
+const result = await client.sanction.screenName({ name: 'Deniz Örnekoğlu', subjectType: 'person', nationality: 'TR' });
+const risk = result.jurisdictionRisk; // null on older screenings
+if (risk && risk.effect === SanctionJurisdictionRiskEffect.REVIEW) {
+  // risk.matches: [{ field, country, listCode, listName, effect, listDate, ... }]
+}
+
+const site = await client.sanction.screenWebsite(
+  { website: 'https://www.example.com/path', customerReference: 'cust_84213' },
+  { idempotencyKey: 'site-check-cust_84213' }, // optional, sent as Idempotency-Key (8–120 characters)
+);
+// site.domain: the compared host; site.hits[].matchType: EXACT_HOST | PARENT_DOMAIN; site.decision: review | allow
+```
+
+- A field that does not apply to the subject type is refused with 400 `sanction.screen_name.failed`,
+  details.issues[].code `FIELD_NOT_APPLICABLE_FOR_SUBJECT_TYPE`; an invalid code likewise
+  (`NATIONALITY_INVALID`, `RESIDENCE_COUNTRY_INVALID`, `REGISTRATION_COUNTRY_INVALID`).
+- `jurisdictionRisk.status` is `ASSESSED`, `NO_COUNTRY` or `UNAVAILABLE` (the lists
+  could not be read; `coverageReasons` then has `JURISDICTION_LISTS_UNAVAILABLE`).
+- `screenWebsite` compares the host in canonical form with the websites on the
+  lists: the listed host itself (`EXACT_HOST`) or a subdomain of it
+  (`PARENT_DOMAIN`). It never blocks; `isClearScreening(site)` is false on any hit.
+- `screenName`, `screenWallet`, `screenWebsite`, `screenAccount`,
+  `screenTransaction` and `screenPublicProcurementBan` take an optional `{ idempotencyKey }`, sent as the
+  `Idempotency-Key` header (8–120 printable ASCII characters without spaces;
+  otherwise 400 `sanction.idempotency_key.invalid`). Without it no header is sent.
+- Bulk rows and file columns take the same three fields
+  (`SanctionBatchMappingField.NATIONALITY`, `RESIDENCE_COUNTRY`, `REGISTRATION_COUNTRY`).
+  A row read with `getBatchResultRow()` may carry `jurisdictionRisk[]`
+  (`SanctionBatchJurisdictionMatch`); `listBatchResults()` rows do not.
+- Webhook `sanction.monitoring.jurisdiction_risk_found`
+  (`SanctionEvents.MONITORING_JURISDICTION_RISK_FOUND`): a monitored subject's
+  country entered the FATF call-for-action list (`SanctionJurisdictionRiskFoundData`).
+
+### Bulk screening
+
+Screen a whole customer file (or many API rows) as one job and download signed
+reports. Writes need `sanction:batch_screen` and an `actorId` (sent as
+`X-Actor-Id`: the person in your organization acting); reads need
+`sanction:batch_view`.
+
+```js
+const { SanctionEvents } = require('@lunixi/node-sdk');
+
+const actor = { actorId: 'compliance.analyst@example.com' };
+const { batch } = await client.sanction.createBatch(
+  { name: 'Q4 customer review', retentionDays: 30, listScope: { riskDomain: 'sanctions' } },
+  { ...actor, idempotencyKey: 'q4-customer-review' },
+);
+
+// A .csv or .xlsx file: hashed, uploaded part by part to signed storage URLs, completed.
+const upload = await client.sanction.uploadBatchFile(batch.batchId, { file: './customers.csv' }, actor);
+await client.sanction.setBatchColumnMapping(batch.batchId, { mapping: upload.suggestedMapping }, actor);
+// …or API rows instead of a file:
+// await client.sanction.appendBatchRows(batch.batchId, { chunkNo: 0, rows: [{ name: 'Deniz Örnekoğlu', country: 'TR' }] }, actor);
+
+// Once getBatchValidation() reports VALIDATED: confirm the estimate you showed, then submit.
+const estimate = await client.sanction.getBatchEstimate(batch.batchId);
+await client.sanction.submitBatch(batch.batchId, estimate, actor);
+
+// On the sanction.batch_screening.completed webhook (SanctionEvents.BATCH_SCREENING_COMPLETED):
+for await (const row of client.sanction.iterateBatchResults(batch.batchId, { decision: ['block', 'review'] })) {
+  // row.rowNo, row.customerReference, row.decision, row.reasonCode; getBatchResultRow() for the hits
+}
+const report = await client.sanction.getBatchReportUrl(batch.batchId, 'pdf', { lang: 'en' }); // signed URL, 300 s
+```
+
+- One active job per merchant; a file of at most 200 MB / 500,000 rows / 64
+  columns; 5000 API rows per chunk. Heavy writes may answer 503
+  `sanction.batch.capacity_busy` (`error.retryAfter` seconds).
+- `submitBatch` sends `confirmEstimate: true`; a changed price or row count is
+  409 `sanction.batch.estimate_mismatch`: read the estimate again.
+- The file parts go straight to the storage host with only the body and its
+  `Content-Length`; the access token is never sent there.
+- Results, rows and reports are erased after `retentionDays` (or now with
+  `eraseBatch`); `getBatchErasureCertificate` returns the certificate.
+
 ## Subscriptions
 
 `client.subscriptions` covers `/api/v1/subscriptions/*`: subscriptions plus
@@ -994,6 +1084,63 @@ const request = new DirectMethodPaymentRequest('5000', 'TRY', 'ORD-1043')
 - A merchant server confirms with its signature. The SDK never sends the
   checkout token fields (`token`, `checkoutSessionProof`); those belong to the
   hosted form.
+
+### Pinning a payment to a provider or connection (`routing`)
+
+Every payment body (`DirectMethodPaymentRequest`, `CreateIntentRequest`,
+split legs, payment links, subscriptions, `InstallmentOptionsRequest`) takes
+`withRouting({ providerCode?, credentialId?, mode? })`:
+
+- `credentialId`: one of your connections, for example two accounts of the
+  same provider with different settlement terms. List them once at setup time
+  with `payments.connections.list()` (or copy the id from the panel) and keep
+  the ids in your configuration; they do not change.
+- `mode`: `RoutingPinMode.PREFER` (default) tries the target first and falls
+  back to normal routing; `STRICT` uses only the target and answers 422
+  `payment.routing.pin_not_eligible` (`details.reason`) before any bank call.
+- Non-card methods: the block's `providerCode` stays strict; a
+  `routing.providerCode` must equal it. `BANK_TRANSFER` takes no `routing`.
+- A pinned payment's response, detail and webhooks carry
+  `routing: { requested, outcome, reason }` (`RoutingPinOutcome`,
+  `RoutingPinReason`); a payment without a pin has no `routing` field.
+- `payment.connection.status_changed` (`PaymentConnectionEvents.STATUS_CHANGED`)
+  tells you when the status of a connection changes (maintenance, deactivated,
+  reactivated or deleted). `data`: `PAYMENT_CONNECTION_STATUS_CHANGED_FIELDS`
+  (`status` and `previousStatus` are `PaymentConnectionStatus` values,
+  `DELETED` included).
+- A payment link takes the pin as `checkout.routing` (`withRouting()` sets it;
+  an update changes it with the whole `checkout` object).
+- A subscription stores the pin for its charges; change or remove it with
+  `subscriptions.updateRouting(subscriptionId, routing | null, { reason })`.
+  A subscription with a pin carries `routing: { requested, blocked }`;
+  `blocked` (`{ code, reason, at }`) is set while charges are stopped by the
+  pin (`SubscriptionEvents.ROUTING_PIN_BLOCKED`).
+
+```js
+const { RoutingPinMode, RoutingPinErrorCode } = require('@lunixi/node-sdk');
+
+const { data } = await lunixi.payments.connections.list({ paymentMethod: 'CARD' });
+// e.g. keep data.connections[i].credentialId as config.connections.nextDay
+
+const request = new DirectMethodPaymentRequest('10000', 'TRY', 'ORD-1044')
+  .withCard(card)
+  .withRouting({ credentialId: config.connections.nextDay, mode: RoutingPinMode.STRICT })
+  .withBuyer(buyer)
+  .withBillingAddress(billingAddress)
+  .withBasketItems(basketItems);
+
+try {
+  const result = await lunixi.payments.directMethodPayment(request, idempotencyKey);
+  console.log(result.data.routing); // { requested, outcome: 'APPLIED', reason: null }
+} catch (error) {
+  if (error.code === RoutingPinErrorCode.PIN_NOT_ELIGIBLE) {
+    // nothing was charged; error.response.details.reason, e.g. 'MAINTENANCE'
+  }
+}
+```
+
+An installment quote is bound to the pin: ask `installmentOptions()` with the
+same `routing` you charge with (`installment.quote.pin_mismatch` otherwise).
 
 ### Open banking and shopping loan
 
@@ -1370,3 +1517,7 @@ Sample groups:
 - `nestjs`: provider/module/service/controller sample for NestJS applications
 
 Before upgrading from 0.x, follow [the money-string migration](MIGRATION-1.0.md).
+
+### Card rewards
+
+See [Card rewards](docs/card-rewards.md) for signed balance queries, approved reward selections on direct or split payments, and allocation reporting.

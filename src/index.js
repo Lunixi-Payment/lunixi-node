@@ -13,15 +13,19 @@ const paymentMethodValues = require('./payment/payment-method-values');
 const bankTransferValues = require('./payment/bank-transfer-values');
 const promissoryNoteValues = require('./payment/promissory-note-values');
 const splitPaymentValues = require('./payment/split-payment-values');
+const routingPinValues = require('./payment/routing-pin-values');
+const { PaymentConnectionsClient } = require('./payment/payment-connections-client');
 const orderDetailsValues = require('./payment/order-details-values');
 const { SplitPaymentRequest } = require('./payment/split-payment-request');
 const { ReferenceClient } = require('./reference/reference-client');
 const { InsuranceItemCategory, ProductCategory } = require('./payment/basket-item-values');
 const { FraudClient } = require('./fraud/fraud-client');
+const UK_CLAIM_VALUES = require('./fraud/uk-claim-values');
 const { WalletClient } = require('./wallet/wallet-client');
 const walletValues = require('./wallet/wallet-values');
 const { BankConnectClient } = require('./bank-connect/bank-connect-client');
-const { BankTransferClient, BankFxClient } = require('./bank-connect/bank-transfer-client');
+const { BankTransferClient, BankFxClient, BankTransferRecipientClient } = require('./bank-connect/bank-transfer-client');
+const { BankPosClient } = require('./bank-connect/bank-pos-client');
 const bankConnectValues = require('./bank-connect/bank-connect-values');
 const { SanctionClient } = require('./sanction/sanction-client');
 const sanctionValues = require('./sanction/sanction-values');
@@ -111,12 +115,15 @@ module.exports = {
   InMemoryTokenStore,
   WebhookVerifier,
   PaymentClient,
+  PaymentConnectionsClient,
   PaymentLinkClient,
   FraudClient,
   WalletClient,
   BankConnectClient,
   BankTransferClient,
   BankFxClient,
+  BankTransferRecipientClient,
+  BankPosClient,
   SanctionClient,
   ReferenceClient,
   InsuranceClient,
@@ -140,6 +147,7 @@ module.exports = {
   FRAUD_EVENT_TYPES,
   FraudDecisionValue,
   FRAUD_DECISION_VALUES,
+  ...UK_CLAIM_VALUES,
   FRAUD_EVALUATE_FIELDS,
   fraud: fraudTaxonomy,
   CardDetails,
@@ -207,6 +215,18 @@ module.exports = {
   SPLIT_PAYMENT_LEG_FIELDS: splitPaymentValues.SPLIT_PAYMENT_LEG_FIELDS,
   SPLIT_LEG_BLOCK_FIELDS: splitPaymentValues.SPLIT_LEG_BLOCK_FIELDS,
   SPLIT_MAX_LEGS: splitPaymentValues.SPLIT_MAX_LEGS,
+  RoutingPinMode: routingPinValues.RoutingPinMode,
+  RoutingPinOutcome: routingPinValues.RoutingPinOutcome,
+  RoutingPinReason: routingPinValues.RoutingPinReason,
+  RoutingPinErrorCode: routingPinValues.RoutingPinErrorCode,
+  RoutingPinMismatch: routingPinValues.RoutingPinMismatch,
+  ROUTING_PIN_FIELDS: routingPinValues.ROUTING_PIN_FIELDS,
+  ROUTING_PIN_RESULT_FIELDS: routingPinValues.ROUTING_PIN_RESULT_FIELDS,
+  PaymentConnectionStatus: routingPinValues.PaymentConnectionStatus,
+  PaymentConnectionEnvironment: routingPinValues.PaymentConnectionEnvironment,
+  PAYMENT_CONNECTION_FIELDS: routingPinValues.PAYMENT_CONNECTION_FIELDS,
+  PaymentConnectionEvents: routingPinValues.PaymentConnectionEvents,
+  PAYMENT_CONNECTION_STATUS_CHANGED_FIELDS: routingPinValues.PAYMENT_CONNECTION_STATUS_CHANGED_FIELDS,
   PaymentLinkUsage: paymentLinkValues.PaymentLinkUsage,
   PaymentLinkAmountMode: paymentLinkValues.PaymentLinkAmountMode,
   PaymentLinkState: paymentLinkValues.PaymentLinkState,
@@ -220,6 +240,7 @@ module.exports = {
   PaymentLinkLocale: paymentLinkValues.PaymentLinkLocale,
   PaymentLinkImageContentType: paymentLinkValues.PaymentLinkImageContentType,
   PAYMENT_LINK_SPEC_FIELDS: paymentLinkValues.PAYMENT_LINK_SPEC_FIELDS,
+  PAYMENT_LINK_CREATE_ONLY_FIELDS: paymentLinkValues.PAYMENT_LINK_CREATE_ONLY_FIELDS,
   WalletAccountType: walletValues.WalletAccountType,
   WalletEndUserStatus: walletValues.WalletEndUserStatus,
   WalletKycLevel: walletValues.WalletKycLevel,
@@ -236,6 +257,14 @@ module.exports = {
   BankAvailability: bankConnectValues.BankAvailability,
   BankCapability: bankConnectValues.BankCapability,
   BankSyncStatus: bankConnectValues.BankSyncStatus,
+  BankPosTransactionType: bankConnectValues.BankPosTransactionType,
+  BankPosChannel: bankConnectValues.BankPosChannel,
+  BankPosTransactionSource: bankConnectValues.BankPosTransactionSource,
+  BankPosRecordStatus: bankConnectValues.BankPosRecordStatus,
+  BankPosDayStatus: bankConnectValues.BankPosDayStatus,
+  BankPosEvents: bankConnectValues.BankPosEvents,
+  BANK_POS_EVENT_PATTERN: bankConnectValues.BANK_POS_EVENT_PATTERN,
+  BANK_POS_EVENT_TYPES: bankConnectValues.BANK_POS_EVENT_TYPES,
   BankConnectEvents: bankConnectValues.BankConnectEvents,
   BANK_CONNECT_EVENT_PATTERN: bankConnectValues.BANK_CONNECT_EVENT_PATTERN,
   BANK_CONNECT_EVENT_TYPES: bankConnectValues.BANK_CONNECT_EVENT_TYPES,
@@ -243,6 +272,9 @@ module.exports = {
   BankTransferStatus: bankConnectValues.BankTransferStatus,
   BankTransferRail: bankConnectValues.BankTransferRail,
   BankTransferInitiatedVia: bankConnectValues.BankTransferInitiatedVia,
+  BankTransferArrival: bankConnectValues.BankTransferArrival,
+  BankFastStatus: bankConnectValues.BankFastStatus,
+  BankTransferPreviewNote: bankConnectValues.BankTransferPreviewNote,
   BankFxOrderStatus: bankConnectValues.BankFxOrderStatus,
   BankFxRequestedSide: bankConnectValues.BankFxRequestedSide,
   BankTransferEvents: bankConnectValues.BankTransferEvents,
@@ -255,6 +287,22 @@ module.exports = {
   SanctionSubjectType: sanctionValues.SanctionSubjectType,
   SanctionCoverageStatus: sanctionValues.SanctionCoverageStatus,
   SanctionHitType: sanctionValues.SanctionHitType,
+  SanctionCoverageReason: sanctionValues.SanctionCoverageReason,
+  SanctionJurisdictionListCode: sanctionValues.SanctionJurisdictionListCode,
+  SanctionJurisdictionRiskEffect: sanctionValues.SanctionJurisdictionRiskEffect,
+  SanctionJurisdictionRiskStatus: sanctionValues.SanctionJurisdictionRiskStatus,
+  SanctionWebsiteMatchType: sanctionValues.SanctionWebsiteMatchType,
+  SanctionBatchStatus: sanctionValues.SanctionBatchStatus,
+  SanctionBatchDecision: sanctionValues.SanctionBatchDecision,
+  SanctionBatchRowStatus: sanctionValues.SanctionBatchRowStatus,
+  SanctionBatchTier: sanctionValues.SanctionBatchTier,
+  SanctionBatchReportFormat: sanctionValues.SanctionBatchReportFormat,
+  SanctionBatchMappingField: sanctionValues.SanctionBatchMappingField,
+  SanctionBatchReasonCode: sanctionValues.SanctionBatchReasonCode,
+  SanctionBatchFailureCode: sanctionValues.SanctionBatchFailureCode,
+  SanctionBatchInvalidReason: sanctionValues.SanctionBatchInvalidReason,
+  SanctionBatchPricingSource: sanctionValues.SanctionBatchPricingSource,
+  SanctionEvents: sanctionValues.SanctionEvents,
   SANCTION_ROUTES: sanctionValues.SANCTION_ROUTES,
   isClearScreening: sanctionValues.isClearScreening,
   InsurancePremiumCollectedBy: insuranceValues.InsurancePremiumCollectedBy,
@@ -297,6 +345,9 @@ module.exports = {
   SubscriptionEvents: subscriptionValues.SubscriptionEvents,
   SUBSCRIPTION_EVENT_TYPES: subscriptionValues.SUBSCRIPTION_EVENT_TYPES,
   SUBSCRIPTION_BILLING_RULE_FIELDS: subscriptionValues.SUBSCRIPTION_BILLING_RULE_FIELDS,
+  SUBSCRIPTION_ROUTING_FIELDS: subscriptionValues.SUBSCRIPTION_ROUTING_FIELDS,
+  SUBSCRIPTION_ROUTING_BLOCK_FIELDS: subscriptionValues.SUBSCRIPTION_ROUTING_BLOCK_FIELDS,
+  SUBSCRIPTION_ROUTING_PIN_BLOCKED_FIELDS: subscriptionValues.SUBSCRIPTION_ROUTING_PIN_BLOCKED_FIELDS,
   SUBSCRIPTION_ROUTES: subscriptionValues.SUBSCRIPTION_ROUTES,
   isSubscriptionActive: subscriptionValues.isSubscriptionActive,
   isSubscriptionTerminal: subscriptionValues.isSubscriptionTerminal,

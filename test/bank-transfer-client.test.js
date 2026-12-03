@@ -14,6 +14,7 @@ const {
   LunixiClient,
   BankTransferClient,
   BankFxClient,
+  BankTransferRecipientClient,
   BankTransferStatus,
   BankTransferRail,
   BankTransferInitiatedVia,
@@ -73,7 +74,13 @@ function makeClient(responder) {
     return responder(call);
   };
   const client = new LunixiClient({ baseUrl: BASE_URL, keyId: 'mk_test_sk_kid_1', privateKey: keys.privateKey, fetch, maxRetries: 0 });
-  return { transfers: client.bankConnect.transfers, fx: client.bankConnect.fx, calls, publicKey };
+  return {
+    transfers: client.bankConnect.transfers,
+    fx: client.bankConnect.fx,
+    recipients: client.bankConnect.transferRecipients,
+    calls,
+    publicKey,
+  };
 }
 
 const transferJson = (overrides = {}) => ({
@@ -86,24 +93,28 @@ const transferJson = (overrides = {}) => ({
   returnedAt: null, canceledAt: null, otpExpiresAt: null, ...overrides,
 });
 
+const RECIPIENT_ID = '8d7fabc0-9ebc-4ad1-92f3-aecf4a6b8c93';
+
 const transferRequest = (overrides = {}) => ({
   accountId: ACCOUNT_ID, receiverIban: 'TR050006200000000000000146', receiverName: 'Örnek Tedarik A.Ş.',
   amountMinor: "150075", description: 'Fatura 2026-0042', ...overrides,
 });
 
-test('client.bankConnect carries the transfer and exchange sub-clients', () => {
-  const { transfers, fx } = makeClient(() => jsonResponse(200, page([])));
+test('client.bankConnect carries the transfer, exchange and saved recipient sub-clients', () => {
+  const { transfers, fx, recipients } = makeClient(() => jsonResponse(200, page([])));
   assert.ok(transfers instanceof BankTransferClient);
   assert.ok(fx instanceof BankFxClient);
+  assert.ok(recipients instanceof BankTransferRecipientClient);
 });
 
 test('every transfer and exchange call is signed, follows BANK_TRANSFER_ROUTES and sends a key only where required', async () => {
-  const { transfers, fx, calls, publicKey } = makeClient((call) => (call.method === 'POST'
+  const { transfers, fx, recipients, calls, publicKey } = makeClient((call) => (call.method === 'POST'
     ? jsonResponse(201, envelope({ transfer: transferJson(), order: { id: ORDER_ID }, stepUp: null, replayed: false, id: QUOTE_ID }))
-    : jsonResponse(200, /\/(transfers|fx\/orders)(\?|$)/.test(call.url) ? page([]) : envelope({ items: [] }))));
+    : jsonResponse(200, /\/(transfers|fx\/orders|transfer-recipients)(\?|$)/.test(call.url) ? page([]) : envelope({ items: [] }))));
   const drain = async (iterator) => { for await (const row of iterator) void row; };
   const invocations = {
     'transfers.listPurposes': ['listTransferPurposes', () => transfers.listPurposes(CONNECTION_ID)],
+    'transfers.preview': ['previewTransfer', () => transfers.preview({ accountId: ACCOUNT_ID, recipientId: RECIPIENT_ID, amountMinor: '150075' })],
     'transfers.create': ['createTransfer', () => transfers.create(transferRequest())],
     'transfers.list': ['listTransfers', () => transfers.list()],
     'transfers.iterate': ['listTransfers', () => drain(transfers.iterate())],
@@ -114,11 +125,17 @@ test('every transfer and exchange call is signed, follows BANK_TRANSFER_ROUTES a
     'fx.listOrders': ['listFxOrders', () => fx.listOrders()],
     'fx.iterateOrders': ['listFxOrders', () => drain(fx.iterateOrders())],
     'fx.getOrder': ['getFxOrder', () => fx.getOrder(ORDER_ID)],
+    'transferRecipients.list': ['listTransferRecipients', () => recipients.list({ q: 'kira' })],
+    'transferRecipients.iterate': ['listTransferRecipients', () => drain(recipients.iterate())],
+    'transferRecipients.create': ['createTransferRecipient', () => recipients.create({ iban: 'TR050006200000000000000146', name: 'Örnek Tedarik A.Ş.' })],
+    'transferRecipients.update': ['updateTransferRecipient', () => recipients.update(RECIPIENT_ID, { nickname: '' })],
+    'transferRecipients.delete': ['deleteTransferRecipient', () => recipients.delete(RECIPIENT_ID)],
   };
 
   const surface = [
     ...Object.getOwnPropertyNames(BankTransferClient.prototype).filter((n) => n !== 'constructor').map((n) => `transfers.${n}`),
     ...Object.getOwnPropertyNames(BankFxClient.prototype).filter((n) => n !== 'constructor').map((n) => `fx.${n}`),
+    ...Object.getOwnPropertyNames(BankTransferRecipientClient.prototype).filter((n) => n !== 'constructor').map((n) => `transferRecipients.${n}`),
   ];
   assert.deepEqual(surface.sort(), Object.keys(invocations).sort(), 'the lock covers the whole public surface');
   assert.deepEqual([...new Set(Object.values(invocations).map(([route]) => route))].sort(), Object.keys(BANK_TRANSFER_ROUTES).sort());
@@ -135,7 +152,7 @@ test('every transfer and exchange call is signed, follows BANK_TRANSFER_ROUTES a
     assert.equal(signatureGuardVerdict(call, publicKey), 'OK', `${name} must carry a valid API-key signature`);
     if (route.idempotencyKey) assert.match(call.headers['Idempotency-Key'], /^[\x21-\x7E]{8,200}$/, `${name} sends an Idempotency-Key`);
     else assert.equal(call.headers['Idempotency-Key'], undefined, `${name} sends no Idempotency-Key`);
-    if (route.method === 'GET') assert.equal(call.body, null, `${name} sends no body`);
+    if (route.method === 'GET' || route.method === 'DELETE') assert.equal(call.body, null, `${name} sends no body`);
   }
 });
 
@@ -171,7 +188,7 @@ test('a 5xx on create() is retried with the same Idempotency-Key', async () => {
 });
 
 test('invalid requests fail before anything is sent', async () => {
-  const { transfers, fx, calls } = makeClient(() => jsonResponse(201, envelope({})));
+  const { transfers, fx, recipients, calls } = makeClient(() => jsonResponse(201, envelope({})));
   const cases = [
     [() => transfers.create(transferRequest({ environment: 'test' })), /does not accept environment/],
     [() => transfers.create(transferRequest({ receiverName: '' })), /requires receiverName/],
@@ -193,6 +210,18 @@ test('invalid requests fail before anything is sent', async () => {
     [() => fx.listOrders({ status: BankTransferStatus.RETURNED }), /'status' must be one of/],
     [() => transfers.list({ limit: 101 }), /'limit'/],
     [() => transfers.get(' '), /transferId/],
+    [() => transfers.create(transferRequest({ recipientId: RECIPIENT_ID })), /exactly one of receiverIban, recipientId, receiverAccountId/],
+    [() => transfers.create({ accountId: ACCOUNT_ID, amountMinor: '1' }), /exactly one of/],
+    [() => transfers.create(transferRequest({ saveRecipient: { nickname: 'a'.repeat(65) } })), /nickname/],
+    [() => transfers.create(transferRequest({ saveRecipient: { label: 'x' } })), /saveRecipient/],
+    [() => transfers.preview({ accountId: ACCOUNT_ID, amountMinor: '1' }), /exactly one of/],
+    [() => transfers.preview({ accountId: ACCOUNT_ID, receiverIban: 'TR050006200000000000000146', amountMinor: '1', receiverName: 'x' }), /does not accept receiverName/],
+    [() => recipients.create({ iban: 'TR050006200000000000000146', name: 'A' }), /2-140/],
+    [() => recipients.create({ iban: 'TR050006200000000000000146', name: 'Örnek', nickname: 'a'.repeat(65) }), /nickname/],
+    [() => recipients.update(RECIPIENT_ID, {}), /needs name or nickname/],
+    [() => recipients.update(RECIPIENT_ID, { iban: 'x' }), /does not accept iban/],
+    [() => recipients.list({ q: 'a'.repeat(65) }), /'q'/],
+    [() => recipients.delete(' '), /recipientId/],
   ];
   for (const [invoke, message] of cases) {
     await assert.rejects(invoke, (error) => error instanceof ConfigurationError && message.test(error.message), String(message));
@@ -243,9 +272,14 @@ test('BANK_TRANSFER_ROUTES mirrors the gateway controller and DTOs', () => {
   // (Api* DTOs: no environment, no fxSessionId; CursorPageQueryDto limit/cursor).
   assert.deepEqual(JSON.parse(JSON.stringify(BANK_TRANSFER_ROUTES)), {
     listTransferPurposes: { method: 'GET', path: '/api/v1/bank-connect/transfer-purposes', idempotencyKey: false, query: ['connectionId'] },
+    previewTransfer: {
+      method: 'POST', path: '/api/v1/bank-connect/transfers/preview', idempotencyKey: false,
+      required: ['accountId', 'amountMinor'], optional: ['receiverIban', 'recipientId', 'receiverAccountId', 'currency'],
+    },
     createTransfer: {
       method: 'POST', path: '/api/v1/bank-connect/transfers', idempotencyKey: true,
-      required: ['accountId', 'receiverIban', 'receiverName', 'amountMinor'], optional: ['currency', 'paymentPurpose', 'description'],
+      required: ['accountId', 'amountMinor'],
+      optional: ['receiverIban', 'recipientId', 'receiverAccountId', 'receiverName', 'currency', 'paymentPurpose', 'description', 'saveRecipient'],
     },
     listTransfers: {
       method: 'GET', path: '/api/v1/bank-connect/transfers', idempotencyKey: false,
@@ -260,5 +294,30 @@ test('BANK_TRANSFER_ROUTES mirrors the gateway controller and DTOs', () => {
     createFxOrder: { method: 'POST', path: '/api/v1/bank-connect/fx/orders', idempotencyKey: true, required: ['quoteId'], optional: ['description'] },
     listFxOrders: { method: 'GET', path: '/api/v1/bank-connect/fx/orders', idempotencyKey: false, query: ['limit', 'cursor', 'status'] },
     getFxOrder: { method: 'GET', path: '/api/v1/bank-connect/fx/orders/:orderId', idempotencyKey: false },
+    listTransferRecipients: { method: 'GET', path: '/api/v1/bank-connect/transfer-recipients', idempotencyKey: false, query: ['limit', 'cursor', 'q'] },
+    createTransferRecipient: {
+      method: 'POST', path: '/api/v1/bank-connect/transfer-recipients', idempotencyKey: false, required: ['iban', 'name'], optional: ['nickname'],
+    },
+    updateTransferRecipient: {
+      method: 'PATCH', path: '/api/v1/bank-connect/transfer-recipients/:recipientId', idempotencyKey: false, required: [], optional: ['name', 'nickname'],
+    },
+    deleteTransferRecipient: { method: 'DELETE', path: '/api/v1/bank-connect/transfer-recipients/:recipientId', idempotencyKey: false },
   });
+});
+
+test('create() sends exactly one receiver; saveRecipient without a nickname is an empty object', async () => {
+  const { transfers, calls } = makeClient(() => jsonResponse(201, envelope({ transfer: transferJson(), stepUp: null, replayed: false })));
+  await transfers.create({ accountId: ACCOUNT_ID, recipientId: RECIPIENT_ID, amountMinor: '150075' });
+  assert.deepEqual(JSON.parse(calls[0].body), { accountId: ACCOUNT_ID, recipientId: RECIPIENT_ID, amountMinor: '150075' });
+  await transfers.create(transferRequest({ saveRecipient: { nickname: '' } }));
+  assert.deepEqual(JSON.parse(calls[1].body).saveRecipient, {});
+  await transfers.create(transferRequest({ saveRecipient: { nickname: ' Ofis ' } }));
+  assert.deepEqual(JSON.parse(calls[2].body).saveRecipient, { nickname: 'Ofis' });
+});
+
+test('update() sends an empty nickname as is (removes it)', async () => {
+  const { recipients, calls } = makeClient(() => jsonResponse(200, envelope({ recipientId: RECIPIENT_ID })));
+  await recipients.update(RECIPIENT_ID, { nickname: '' });
+  assert.equal(calls[0].method, 'PATCH');
+  assert.deepEqual(JSON.parse(calls[0].body), { nickname: '' });
 });

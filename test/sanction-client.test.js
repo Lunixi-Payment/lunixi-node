@@ -67,8 +67,8 @@ test('client.sanction is a SanctionClient', () => {
 
 test('the route table covers only API-key routes and leaves the panel report out', () => {
   const paths = Object.values(SANCTION_ROUTES).map((route) => `${route.method} ${route.path}`);
-  assert.equal(paths.length, 19);
-  assert.ok(!paths.some((entry) => entry.includes('/report')), 'the PDF report is panel-session only');
+  assert.equal(paths.length, 37);
+  assert.ok(!paths.some((entry) => entry.includes('/screening/') && entry.includes('/report')), 'the screening PDF report is panel-session only');
   assert.ok(!paths.some((entry) => entry.startsWith('POST /api/v1/sanction/blacklist')), 'adding an entry needs sanction:add_list_entry');
   assert.ok(!paths.some((entry) => entry.includes('/analyst/')), 'analyst routes are not merchant integration routes');
   assert.ok(!paths.some((entry) => entry.endsWith('/sync')), 'source syncs are operator routes');
@@ -205,4 +205,311 @@ test('monitoring and intelligence routes', async () => {
   assert.equal(calls[4].body, null);
 
   await assert.rejects(sanction.getEntityGraph(' '), /entityId is required/);
+});
+
+// ── Bulk screening ──────────────────────────────────────────────────────────
+// Contract source: apps/api-gateway/src/sanction/batch/sanction-batch.controller.ts and
+// sanction-batch-gateway.service.ts. Rows and names are synthetic.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Readable } = require('node:stream');
+const { SanctionEvents, SanctionBatchReportFormat } = require('../src');
+
+const BATCH_ID = '5b0f3a1c-2d4e-4f60-8a7b-9c0d1e2f3a4b';
+const BATCH_BASE = `${BASE_URL}/api/v1/sanction/batches`;
+const STORAGE = 'https://storage.example.com/batch-input';
+const ACTOR = { actorId: 'analyst.01@example.com' };
+
+const batchView = (overrides = {}) => ({ batchId: BATCH_ID, name: 'Q4 customers', status: 'DRAFT', counts: { rowCount: 0 }, ...overrides });
+
+function storageResponse(status, etag, text = '') {
+  const headers = new Map(etag ? [['etag', etag]] : []);
+  return { ok: status >= 200 && status < 300, status, headers, text: async () => text };
+}
+
+test('createBatch sends X-Actor-Id and an Idempotency-Key, and checks the scope before sending', async () => {
+  const { sanction, calls } = makeClient(() => jsonResponse(201, envelope({ batch: batchView() }, { code: 'sanction.batch.created' })));
+
+  const created = await sanction.createBatch({
+    name: 'Q4 customers',
+    retentionDays: 30,
+    defaultSubjectType: 'person',
+    listScope: { listIds: ['list-a', 'list-b'], excludeListIds: ['list-c'] },
+    headlineGroups: [{ id: 'core', labelTr: 'Temel', labelEn: 'Core', listIds: ['list-a'] }],
+  }, { ...ACTOR, idempotencyKey: 'batch-create-0001' });
+
+  assert.equal(created.batch.batchId, BATCH_ID);
+  const call = calls[0];
+  assert.equal(call.method, 'POST');
+  assert.equal(call.url, BATCH_BASE);
+  assert.equal(call.headers['X-Actor-Id'], 'analyst.01@example.com');
+  assert.equal(call.headers['Idempotency-Key'], 'batch-create-0001');
+  assert.equal(call.headers['X-Signature'], undefined, 'sanction routes are bearer-only');
+  assert.deepEqual(JSON.parse(call.body).listScope, { listIds: ['list-a', 'list-b'], excludeListIds: ['list-c'] });
+
+  await sanction.createBatch({ name: 'Q4 customers' }, ACTOR);
+  assert.match(calls[1].headers['Idempotency-Key'], /^sanction-batch-[0-9a-f-]{36}$/, 'a random key when none is passed');
+
+  await assert.rejects(sanction.createBatch({ name: 'Q4 customers' }), /actorId \(X-Actor-Id\) is required/);
+  await assert.rejects(sanction.createBatch({ name: 'Q4 customers' }, { actorId: 'team:ops' }), /actorId \(X-Actor-Id\)/);
+  await assert.rejects(sanction.createBatch({ name: 'Q4 customers' }, { ...ACTOR, idempotencyKey: 'short' }), /Idempotency-Key/);
+  await assert.rejects(sanction.createBatch({ name: 'Q4 customers', listScope: [{ listIds: ['a'] }] }, ACTOR), /listScope must be an object/);
+  await assert.rejects(sanction.createBatch({ name: 'Q4 customers', listScope: { lists: ['a'] } }, ACTOR), /listScope does not accept lists/);
+  await assert.rejects(sanction.createBatch({ name: 'Q4 customers', headlineGroups: [{ id: 'core' }] }, ACTOR), /headlineGroups\[0\] requires listIds/);
+  await assert.rejects(sanction.createBatch({ name: 'Q4 customers', defaultSubjectType: 'vessel' }, ACTOR), /defaultSubjectType must be one of/);
+  await assert.rejects(sanction.createBatch({ name: 'Q4 customers', merchantId: 'm_1' }, ACTOR), /does not accept merchantId/);
+  assert.equal(calls.length, 2, 'refused calls never reached the gateway');
+});
+
+test('appendBatchRows checks every row and its identifiers', async () => {
+  const { sanction, calls } = makeClient(() => jsonResponse(200, envelope({ accepted: 2, rowCount: 2 }, { code: 'sanction.batch.rows.accepted' })));
+  const rows = [
+    { name: 'Deniz Örnekoğlu', subjectType: 'person', dateOfBirth: '1985-02-03', country: 'TR', identifiers: [{ type: 'passport', value: 'P0000001' }], customerReference: 'cust-0001' },
+    { name: 'Örnek Lojistik A.Ş.', subjectType: 'organization', customerReference: 'cust-0002' },
+  ];
+
+  const answer = await sanction.appendBatchRows(BATCH_ID, { chunkNo: 0, rows }, ACTOR);
+
+  assert.deepEqual(answer, { accepted: 2, rowCount: 2 });
+  assert.equal(calls[0].url, `${BATCH_BASE}/${BATCH_ID}/rows`);
+  assert.deepEqual(JSON.parse(calls[0].body), { chunkNo: 0, rows });
+  assert.equal(calls[0].headers['X-Actor-Id'], ACTOR.actorId);
+  assert.equal(calls[0].headers['Idempotency-Key'], undefined);
+
+  await assert.rejects(sanction.appendBatchRows(BATCH_ID, { chunkNo: 1, rows: [{ name: 'A', identifiers: [{ type: 'tckn' }] }] }, ACTOR), /rows\[0\]\.identifiers\[0\] requires value/);
+  await assert.rejects(sanction.appendBatchRows(BATCH_ID, { chunkNo: 1, rows: [{ name: 'A', subjectType: 'ship' }] }, ACTOR), /rows\[0\]\.subjectType must be one of/);
+  await assert.rejects(sanction.appendBatchRows(BATCH_ID, { chunkNo: 1, rows: [{ fullName: 'A' }] }, ACTOR), /rows\[0\] does not accept fullName/);
+  await assert.rejects(sanction.appendBatchRows(BATCH_ID, { rows }, ACTOR), /requires chunkNo/);
+  assert.equal(calls.length, 1);
+});
+
+test('every bulk screening write needs actorId, before anything is sent', async () => {
+  const { sanction, calls } = makeClient(() => jsonResponse(200, envelope({})));
+  const writes = {
+    createBatch: () => sanction.createBatch({ name: 'x' }),
+    appendBatchRows: () => sanction.appendBatchRows(BATCH_ID, { chunkNo: 0, rows: [{ name: 'x' }] }),
+    createBatchUploadSession: () => sanction.createBatchUploadSession(BATCH_ID, { fileName: 'a.csv', contentType: 'text/csv', bytes: 1, sha256: 'a'.repeat(64) }),
+    completeBatchUpload: () => sanction.completeBatchUpload(BATCH_ID, { uploadId: 'u', parts: [{ partNo: 1, etag: 'e' }] }),
+    setBatchColumnMapping: () => sanction.setBatchColumnMapping(BATCH_ID, { mapping: { Ad: 'name' } }),
+    submitBatch: () => sanction.submitBatch(BATCH_ID, { estimateAmountMinor: '0' }),
+    cancelBatch: () => sanction.cancelBatch(BATCH_ID, {}),
+    eraseBatch: () => sanction.eraseBatch(BATCH_ID, {}),
+  };
+  const actorRoutes = Object.entries(SANCTION_ROUTES).filter(([, route]) => route.actorId).map(([name]) => name).sort();
+  assert.deepEqual(Object.keys(writes).sort(), actorRoutes, 'every X-Actor-Id route is covered');
+  for (const [name, call] of Object.entries(writes)) await assert.rejects(call(), /actorId \(X-Actor-Id\) is required/, name);
+  await assert.rejects(sanction.uploadBatchFile(BATCH_ID, { file: Buffer.from('Ad\nx\n'), fileName: 'a.csv' }), /actorId \(X-Actor-Id\) is required/);
+  for (const [name, route] of Object.entries(SANCTION_ROUTES)) {
+    if (route.method === 'GET') assert.equal(route.actorId, undefined, `${name}: a read sends no actor`);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('column mapping, validation, estimate and submit confirm the shown amount', async () => {
+  const answers = [
+    envelope({ batch: batchView({ status: 'VALIDATING' }) }, { code: 'sanction.batch.mapping.saved' }),
+    envelope({ status: 'VALIDATED', counts: { rowCount: 3, invalidRowCount: 1 }, invalidByReason: { DOB_INVALID: 1 }, samples: [{ rowNo: 2, reason: 'DOB_INVALID' }] }, { code: 'sanction.batch.validation.loaded' }),
+    envelope({ estimateRows: 2, estimateAmountMinor: '1500', unitFeeMinor: '750', currency: 'TRY', pricingSource: 'PLAN_UNIT_FEE' }, { code: 'sanction.batch.estimate.computed' }),
+    envelope({ batch: batchView({ status: 'QUEUED' }) }, { code: 'sanction.batch.submitted' }),
+  ];
+  const { sanction, calls } = makeClient(() => jsonResponse(200, answers.shift()));
+
+  await sanction.setBatchColumnMapping(BATCH_ID, { mapping: { 'Ad Soyad': 'name', Pasaport: 'passport', 'Vergi No': 'identifier:lei' }, defaultSubjectType: 'person' }, ACTOR);
+  assert.equal(calls[0].url, `${BATCH_BASE}/${BATCH_ID}/column-mapping`);
+  assert.deepEqual(JSON.parse(calls[0].body).mapping, { 'Ad Soyad': 'name', Pasaport: 'passport', 'Vergi No': 'identifier:lei' });
+
+  const validation = await sanction.getBatchValidation(BATCH_ID);
+  assert.equal(validation.samples[0].reason, 'DOB_INVALID');
+  assert.equal(calls[1].url, `${BATCH_BASE}/${BATCH_ID}/validation`);
+  assert.equal(calls[1].body, null);
+  assert.equal(calls[1].headers['X-Actor-Id'], undefined);
+
+  const estimate = await sanction.getBatchEstimate(BATCH_ID);
+  assert.equal(calls[2].url, `${BATCH_BASE}/${BATCH_ID}/estimate`);
+  const submitted = await sanction.submitBatch(BATCH_ID, estimate, ACTOR);
+  assert.equal(submitted.batch.status, 'QUEUED');
+  assert.equal(calls[3].url, `${BATCH_BASE}/${BATCH_ID}/submit`);
+  assert.deepEqual(JSON.parse(calls[3].body), { confirmEstimate: true, estimateAmountMinor: '1500' });
+
+  await assert.rejects(sanction.submitBatch(BATCH_ID, { estimateAmountMinor: 1500 }, ACTOR), /estimateAmountMinor must be/);
+  await assert.rejects(sanction.setBatchColumnMapping(BATCH_ID, { mapping: [['Ad', 'name']] }, ACTOR), /mapping must be an object/);
+  assert.equal(calls.length, 4);
+});
+
+test('a busy gateway is a ServiceUnavailableError with retryAfter', async () => {
+  const { sanction } = makeClient(() => jsonResponse(503, { status: 'failure', code: 'sanction.batch.capacity_busy', message: 'Bulk screening is busy; retry shortly.', statusCode: 503 }, { 'retry-after': '5' }));
+  await assert.rejects(
+    sanction.appendBatchRows(BATCH_ID, { chunkNo: 0, rows: [{ name: 'Deniz Örnekoğlu' }] }, ACTOR),
+    (error) => error instanceof ServiceUnavailableError && error.code === 'sanction.batch.capacity_busy' && error.retryAfter === 5,
+  );
+});
+
+test('batch lists page and join list filters with commas', async () => {
+  const answers = [
+    envelope({ items: [batchView({ batchId: 'b1' })], nextCursor: 'c2', pageInfo: { hasMore: true, nextCursor: 'c2' } }),
+    envelope({ items: [batchView({ batchId: 'b2' })], nextCursor: null, pageInfo: { hasMore: false, nextCursor: null } }),
+    envelope({ items: [{ rowNo: 1, decision: 'block', hits: [] }], nextCursor: null, pageInfo: { hasMore: false, nextCursor: null } }),
+  ];
+  const { sanction, calls } = makeClient(() => jsonResponse(200, answers.shift()));
+
+  const ids = [];
+  for await (const batch of sanction.iterateBatches({ limit: 1, status: ['QUEUED', 'RUNNING'] })) ids.push(batch.batchId);
+  assert.deepEqual(ids, ['b1', 'b2']);
+  assert.equal(calls[0].url, `${BATCH_BASE}?limit=1&status=QUEUED%2CRUNNING`);
+  assert.equal(calls[1].url, `${BATCH_BASE}?limit=1&cursor=c2&status=QUEUED%2CRUNNING`);
+
+  const page = await sanction.listBatchResults(BATCH_ID, { decision: ['block', 'review'], tier: 'HEADLINE', basis: 'LINKED', status: 'SCREENED', limit: 50 });
+  assert.equal(page.items[0].decision, 'block');
+  assert.equal(page.hasMore, false);
+  assert.equal(calls[2].url, `${BATCH_BASE}/${BATCH_ID}/results?limit=50&decision=block%2Creview&tier=HEADLINE&basis=LINKED&status=SCREENED`);
+
+  await assert.rejects(sanction.listBatchResults(BATCH_ID, { severity: 'high' }), /does not accept the filter/);
+  await assert.rejects(sanction.listBatches({ name: 'x' }), /does not accept the filter/);
+});
+
+test('rows, reports, erasure and the catalogue', async () => {
+  const { sanction, calls } = makeClient(() => jsonResponse(200, envelope({ row: { rowNo: 7, hits: [] }, url: 'https://storage.example.com/report.pdf?X-Amz-Signature=x', certificate: { batchId: BATCH_ID }, lists: [] })));
+
+  await sanction.getBatch(BATCH_ID);
+  assert.equal(calls[0].url, `${BATCH_BASE}/${BATCH_ID}`);
+  await sanction.getBatchResultRow(BATCH_ID, 7);
+  assert.equal(calls[1].url, `${BATCH_BASE}/${BATCH_ID}/results/7`);
+  await sanction.getBatchReportUrl(BATCH_ID, SanctionBatchReportFormat.PDF, { lang: 'en' });
+  assert.equal(calls[2].url, `${BATCH_BASE}/${BATCH_ID}/reports/pdf?lang=en`);
+  await sanction.getBatchReportUrl(BATCH_ID, 'xlsx');
+  assert.equal(calls[3].url, `${BATCH_BASE}/${BATCH_ID}/reports/xlsx`);
+
+  const erased = await sanction.eraseBatch(BATCH_ID, { reason: 'customer request' }, ACTOR);
+  assert.equal(erased.certificate.batchId, BATCH_ID);
+  assert.equal(calls[4].method, 'DELETE');
+  assert.equal(calls[4].url, `${BATCH_BASE}/${BATCH_ID}`);
+  assert.deepEqual(JSON.parse(calls[4].body), { reason: 'customer request' });
+  assert.equal(calls[4].headers['X-Actor-Id'], ACTOR.actorId);
+
+  await sanction.cancelBatch(BATCH_ID, {}, ACTOR);
+  assert.equal(calls[5].url, `${BATCH_BASE}/${BATCH_ID}/cancel`);
+  assert.equal(calls[5].body, '{}');
+  await sanction.getBatchErasureCertificate(BATCH_ID);
+  assert.equal(calls[6].url, `${BATCH_BASE}/${BATCH_ID}/erasure-certificate`);
+  await sanction.listCatalog({ riskDomain: 'sanctions' });
+  assert.equal(calls[7].url, `${BASE_URL}/api/v1/sanction/lists?riskDomain=sanctions`);
+
+  await assert.rejects(sanction.getBatchResultRow(BATCH_ID, 0), /rowNo must be a positive integer/);
+  await assert.rejects(sanction.getBatchReportUrl(BATCH_ID, 'docx'), /format must be one of/);
+  await assert.rejects(sanction.getBatchReportUrl(BATCH_ID, 'pdf', { lang: 'de' }), /lang must be one of/);
+  await assert.rejects(sanction.getBatch(' '), /batchId is required/);
+  assert.equal(calls.length, 8);
+});
+
+/** A gateway + storage stand-in for the upload: two parts of `partBytes`. */
+function uploadStandIn(partBytes, { storage = (call, index) => storageResponse(200, `"etag-${index + 1}"`) } = {}) {
+  let puts = 0;
+  return (call) => {
+    if (call.url.startsWith(STORAGE)) return storage(call, puts++);
+    if (call.url.endsWith('/upload-session')) {
+      const { bytes } = JSON.parse(call.body);
+      const parts = [];
+      for (let offset = 0, partNo = 1; offset < bytes; offset += partBytes, partNo += 1) {
+        parts.push({ partNo, url: `${STORAGE}/input.csv?partNumber=${partNo}&X-Amz-Signature=${'ab'.repeat(32)}`, bytes: Math.min(partBytes, bytes - offset), expiresAt: '2026-11-25T10:00:00.000Z' });
+      }
+      return jsonResponse(201, envelope({ uploadId: 'up-1', partSize: partBytes, expiresAt: '2026-11-25T10:00:00.000Z', parts }, { code: 'sanction.batch.upload_session.created' }));
+    }
+    return jsonResponse(200, envelope({ batch: batchView({ status: 'UPLOADED' }), columns: ['Ad Soyad'], suggestedMapping: { 'Ad Soyad': 'name' }, unmappedColumns: [], warnings: [] }, { code: 'sanction.batch.upload.completed' }));
+  };
+}
+
+const CSV = Buffer.from('Ad Soyad,Ülke\nDeniz Örnekoğlu,TR\nÖrnek Lojistik A.Ş.,TR\n');
+
+test('uploadBatchFile hashes the file, PUTs each part without credentials and completes with the ETags', async () => {
+  const { sanction, calls } = makeClient(uploadStandIn(20));
+
+  const result = await sanction.uploadBatchFile(BATCH_ID, { file: CSV, fileName: 'customers.csv' }, ACTOR);
+
+  assert.deepEqual(result.suggestedMapping, { 'Ad Soyad': 'name' });
+  const [session, ...rest] = calls;
+  assert.equal(session.url, `${BATCH_BASE}/${BATCH_ID}/upload-session`);
+  assert.equal(session.headers['X-Actor-Id'], ACTOR.actorId);
+  assert.deepEqual(JSON.parse(session.body), {
+    fileName: 'customers.csv',
+    contentType: 'text/csv',
+    bytes: CSV.byteLength,
+    sha256: crypto.createHash('sha256').update(CSV).digest('hex'),
+  });
+  const puts = rest.filter((call) => call.method === 'PUT');
+  assert.equal(puts.length, Math.ceil(CSV.byteLength / 20));
+  assert.deepEqual(Buffer.concat(puts.map((put) => Buffer.from(put.body))), CSV, 'the parts are the file, in order');
+  for (const put of puts) {
+    assert.ok(put.url.startsWith(STORAGE));
+    assert.deepEqual(Object.keys(put.headers), ['Content-Length'], 'only Content-Length, never the access token');
+    assert.equal(put.headers['Content-Length'], String(put.body.byteLength));
+  }
+  const complete = rest[rest.length - 1];
+  assert.equal(complete.url, `${BATCH_BASE}/${BATCH_ID}/upload-complete`);
+  assert.deepEqual(JSON.parse(complete.body), { uploadId: 'up-1', parts: puts.map((_, index) => ({ partNo: index + 1, etag: `"etag-${index + 1}"` })) });
+});
+
+test('uploadBatchFile reads a path or a stream the same way', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunixi-batch-'));
+  const file = path.join(dir, 'customers.xlsx');
+  fs.writeFileSync(file, CSV);
+  try {
+    const fromPath = makeClient(uploadStandIn(16));
+    await fromPath.sanction.uploadBatchFile(BATCH_ID, { file }, ACTOR);
+    const declared = JSON.parse(fromPath.calls[0].body);
+    assert.equal(declared.fileName, 'customers.xlsx', 'the base name of the path');
+    assert.equal(declared.contentType, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    assert.equal(declared.sha256, crypto.createHash('sha256').update(CSV).digest('hex'));
+    assert.deepEqual(Buffer.concat(fromPath.calls.filter((c) => c.method === 'PUT').map((c) => Buffer.from(c.body))), CSV);
+
+    const fromStream = makeClient(uploadStandIn(64));
+    await fromStream.sanction.uploadBatchFile(BATCH_ID, { file: Readable.from([CSV.subarray(0, 10), CSV.subarray(10)]), fileName: 'customers.csv' }, ACTOR);
+    assert.equal(JSON.parse(fromStream.calls[0].body).bytes, CSV.byteLength);
+    assert.deepEqual(Buffer.from(fromStream.calls[1].body), CSV);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('uploadBatchFile stops on a storage error, an unusable session or a bad file', async () => {
+  const denied = makeClient(uploadStandIn(20, { storage: () => storageResponse(403, null, '<Error><Code>AccessDenied</Code></Error>') }));
+  await assert.rejects(
+    denied.sanction.uploadBatchFile(BATCH_ID, { file: CSV, fileName: 'customers.csv' }, ACTOR),
+    (error) => error instanceof ApiError && error.statusCode === 403 && error.code === 'AccessDenied',
+  );
+  assert.ok(!denied.calls.some((call) => call.url.endsWith('/upload-complete')), 'no completion after a failed part');
+
+  const noEtag = makeClient(uploadStandIn(200, { storage: () => storageResponse(200, null) }));
+  await assert.rejects(noEtag.sanction.uploadBatchFile(BATCH_ID, { file: CSV, fileName: 'customers.csv' }, ACTOR), /without an ETag/);
+
+  const short = makeClient((call) => jsonResponse(201, envelope({ uploadId: 'up-1', parts: [{ partNo: 1, url: `${STORAGE}/x`, bytes: 3 }] })));
+  await assert.rejects(short.sanction.uploadBatchFile(BATCH_ID, { file: CSV, fileName: 'customers.csv' }, ACTOR), /did not return usable upload parts/);
+  assert.equal(short.calls.filter((call) => call.method === 'PUT').length, 0);
+
+  const { sanction, calls } = makeClient(() => jsonResponse(200, envelope({})));
+  await assert.rejects(sanction.uploadBatchFile(BATCH_ID, { file: CSV }, ACTOR), /fileName is required/);
+  await assert.rejects(sanction.uploadBatchFile(BATCH_ID, { file: CSV, fileName: 'customers.txt' }, ACTOR), /must end in \.csv or \.xlsx/);
+  await assert.rejects(sanction.uploadBatchFile(BATCH_ID, { file: Buffer.alloc(0), fileName: 'customers.csv' }, ACTOR), /empty/);
+  await assert.rejects(sanction.uploadBatchFile(BATCH_ID, { file: 'Ad Soyad\nDeniz\n', fileName: 'customers.csv' }, ACTOR), /cannot be read/);
+  await assert.rejects(sanction.uploadBatchFile(BATCH_ID, { file: 42, fileName: 'customers.csv' }, ACTOR), /file must be a path/);
+  assert.equal(calls.length, 0);
+});
+
+test('bulk screening webhook events', () => {
+  assert.equal(SanctionEvents.BATCH_SCREENING_COMPLETED, 'sanction.batch_screening.completed');
+  assert.equal(SanctionEvents.BATCH_SCREENING_FAILED, 'sanction.batch_screening.failed');
+  assert.equal(SanctionEvents.BATCH_SCREENING_ERASED, 'sanction.batch_screening.erased');
+  assert.equal(SanctionEvents.MATCH_DETECTED, 'screening.match.detected');
+});
+
+test('index.d.ts declares exactly the SanctionClient methods', () => {
+  const typings = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.d.ts'), 'utf8');
+  const block = typings.match(/export class SanctionClient \{([\s\S]*?)\n\}/);
+  assert.ok(block, 'SanctionClient is declared');
+  const declared = new Set([...block[1].matchAll(/^\s{2}(\w+)\(/gm)].map((match) => match[1]).filter((name) => name !== 'constructor'));
+  const actual = new Set(Object.getOwnPropertyNames(SanctionClient.prototype).filter((name) => name !== 'constructor'));
+  assert.deepEqual([...actual].filter((name) => !declared.has(name)).sort(), [], 'runtime methods missing from index.d.ts');
+  assert.deepEqual([...declared].filter((name) => !actual.has(name)).sort(), [], 'declared methods missing at runtime');
 });

@@ -65,6 +65,8 @@ const BankCapability = Object.freeze({
   TRANSACTIONS: 'TRANSACTIONS',
   OUTGOING_TRANSFER: 'OUTGOING_TRANSFER',
   FX_EXCHANGE: 'FX_EXCHANGE',
+  /** The bank's merchant (POS) records are read: `bankConnect.posAccounts`. Cannot be turned off. */
+  POS_ACQUIRING: 'POS_ACQUIRING',
 });
 
 /** QUEUED: the read starts now or is already waiting. SCHEDULED: it runs at `scheduledAt`. */
@@ -118,6 +120,30 @@ const BankTransferRail = Object.freeze({
   UNKNOWN: 'UNKNOWN',
 });
 
+/** When a previewed transfer arrives: INSTANT (internal, same bank, FAST) or BANK_HOURS (EFT). */
+const BankTransferArrival = Object.freeze({ INSTANT: 'INSTANT', BANK_HOURS: 'BANK_HOURS', UNKNOWN: 'UNKNOWN' });
+
+/** The receiving bank's FAST status in a route preview; UNKNOWN means EFT is used (safe default). */
+const BankFastStatus = Object.freeze({
+  ACTIVE: 'ACTIVE',
+  NOT_PARTICIPANT: 'NOT_PARTICIPANT',
+  OUT_OF_SERVICE: 'OUT_OF_SERVICE',
+  UNKNOWN: 'UNKNOWN',
+});
+
+/** Machine codes in `preview().notes`; explain why a route was chosen. */
+const BankTransferPreviewNote = Object.freeze({
+  OWN_ACCOUNT_INTERNAL: 'own_account_internal',
+  OWN_ACCOUNT_OTHER_CONNECTION: 'own_account_other_connection',
+  OWN_ACCOUNT_CURRENCY_MISMATCH: 'own_account_currency_mismatch',
+  FAST_LIMIT_EXCEEDED: 'fast_limit_exceeded',
+  FAST_RECEIVER_NOT_PARTICIPANT: 'fast_receiver_not_participant',
+  FAST_RECEIVER_OUT_OF_SERVICE: 'fast_receiver_out_of_service',
+  FAST_PARTICIPANTS_UNKNOWN: 'fast_participants_unknown',
+  FAST_SENDER_IDENTITY_MISSING: 'fast_sender_identity_missing',
+  EFT_LARGE_AMOUNT_DESCRIPTION_REQUIRED: 'eft_large_amount_description_required',
+});
+
 /** Where the transfer or exchange order was started. */
 const BankTransferInitiatedVia = Object.freeze({ PANEL: 'PANEL', API: 'API' });
 
@@ -165,10 +191,18 @@ const BANK_TRANSFER_ROUTES = Object.freeze({
   listTransferPurposes: Object.freeze({
     method: 'GET', path: `${TRANSFER_BASE}/transfer-purposes`, idempotencyKey: false, query: Object.freeze(['connectionId']),
   }),
+  previewTransfer: Object.freeze({
+    method: 'POST', path: `${TRANSFER_BASE}/transfers/preview`, idempotencyKey: false,
+    required: Object.freeze(['accountId', 'amountMinor']),
+    optional: Object.freeze(['receiverIban', 'recipientId', 'receiverAccountId', 'currency']),
+  }),
   createTransfer: Object.freeze({
     method: 'POST', path: `${TRANSFER_BASE}/transfers`, idempotencyKey: true,
-    required: Object.freeze(['accountId', 'receiverIban', 'receiverName', 'amountMinor']),
-    optional: Object.freeze(['currency', 'paymentPurpose', 'description']),
+    required: Object.freeze(['accountId', 'amountMinor']),
+    optional: Object.freeze([
+      'receiverIban', 'recipientId', 'receiverAccountId', 'receiverName',
+      'currency', 'paymentPurpose', 'description', 'saveRecipient',
+    ]),
   }),
   listTransfers: Object.freeze({
     method: 'GET', path: `${TRANSFER_BASE}/transfers`, idempotencyKey: false,
@@ -192,7 +226,30 @@ const BANK_TRANSFER_ROUTES = Object.freeze({
     method: 'GET', path: `${TRANSFER_BASE}/fx/orders`, idempotencyKey: false, query: Object.freeze([...PAGE_QUERY, 'status']),
   }),
   getFxOrder: Object.freeze({ method: 'GET', path: `${TRANSFER_BASE}/fx/orders/:orderId`, idempotencyKey: false }),
+  listTransferRecipients: Object.freeze({
+    method: 'GET', path: `${TRANSFER_BASE}/transfer-recipients`, idempotencyKey: false, query: Object.freeze([...PAGE_QUERY, 'q']),
+  }),
+  createTransferRecipient: Object.freeze({
+    method: 'POST', path: `${TRANSFER_BASE}/transfer-recipients`, idempotencyKey: false,
+    required: Object.freeze(['iban', 'name']),
+    optional: Object.freeze(['nickname']),
+  }),
+  updateTransferRecipient: Object.freeze({
+    method: 'PATCH', path: `${TRANSFER_BASE}/transfer-recipients/:recipientId`, idempotencyKey: false,
+    required: Object.freeze([]),
+    optional: Object.freeze(['name', 'nickname']),
+  }),
+  deleteTransferRecipient: Object.freeze({
+    method: 'DELETE', path: `${TRANSFER_BASE}/transfer-recipients/:recipientId`, idempotencyKey: false,
+  }),
 });
+
+/** The receiver of a transfer or a preview: exactly one of these fields. */
+const BANK_TRANSFER_RECEIVER_FIELDS = Object.freeze(['receiverIban', 'recipientId', 'receiverAccountId']);
+/** Longest saved recipient nickname. */
+const BANK_TRANSFER_RECIPIENT_NICKNAME_MAX = 64;
+/** Longest `q` of listTransferRecipients(). */
+const BANK_TRANSFER_RECIPIENT_SEARCH_MAX = 64;
 
 /** `Idempotency-Key` of createTransfer / createFxOrder: 8–200 printable ASCII characters. */
 const BANK_TRANSFER_IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7E]{8,200}$/;
@@ -218,6 +275,67 @@ const BANK_CONNECT_FILTERS = Object.freeze({
   ]),
 });
 
+/** Type of a POS transaction in the bank's records; the amount is positive, the direction comes from the type. */
+const BankPosTransactionType = Object.freeze({
+  SALE: 'SALE',
+  INSTALLMENT_SALE: 'INSTALLMENT_SALE',
+  REFUND: 'REFUND',
+  VOID: 'VOID',
+  PREAUTH_CLOSE: 'PREAUTH_CLOSE',
+  BONUS_SALE: 'BONUS_SALE',
+  OTHER: 'OTHER',
+});
+
+/** CARD_PRESENT, ECOMMERCE, MOTO (mail/telephone order) or UNKNOWN. */
+const BankPosChannel = Object.freeze({
+  CARD_PRESENT: 'CARD_PRESENT',
+  ECOMMERCE: 'ECOMMERCE',
+  MOTO: 'MOTO',
+  UNKNOWN: 'UNKNOWN',
+});
+
+/** DAILY: intraday (provisional). END_OF_DAY: the bank's final record. FORWARD: forward value date list. */
+const BankPosTransactionSource = Object.freeze({ DAILY: 'DAILY', END_OF_DAY: 'END_OF_DAY', FORWARD: 'FORWARD' });
+
+/** POS account and terminal status. MISSING: not in the bank's latest list; the record is kept. */
+const BankPosRecordStatus = Object.freeze({ ACTIVE: 'ACTIVE', MISSING: 'MISSING' });
+
+/** End-of-day read status of one POS account day. */
+const BankPosDayStatus = Object.freeze({ PENDING: 'PENDING', COMPLETE: 'COMPLETE', FAILED: 'FAILED' });
+
+/**
+ * POS account webhook events (product BANK_CONNECT), in the same signed
+ * envelope as every Lunixi webhook. DAY_CLOSED: a POS account's day closed —
+ * the bank's end of day was read for the first time (once per account and
+ * day, usually after 01:30 the next day). `data`: acquiringAccountId,
+ * connectionId, bankEftCode, bankName, merchantNumber, businessDate,
+ * saleCount, saleAmountMinor, refundCount, refundAmountMinor, netAmountMinor,
+ * commissionAmountMinor, currency.
+ */
+const BankPosEvents = Object.freeze({ DAY_CLOSED: 'bank_pos.day_closed' });
+
+/** Subscription pattern covering every POS account event. */
+const BANK_POS_EVENT_PATTERN = 'bank_pos.*';
+
+const BANK_POS_EVENT_TYPES = Object.freeze(Object.values(BankPosEvents));
+
+/** Card brands the POS transaction filter takes (the gateway accepts 1–16 letters). */
+const BANK_POS_CARD_BRAND_PATTERN = /^[A-Za-z]{1,16}$/;
+
+/** Query fields each POS account list accepts. */
+const BANK_POS_FILTERS = Object.freeze({
+  listPosAccounts: Object.freeze(['limit', 'cursor', 'connectionId']),
+  listPosTerminals: Object.freeze(['limit', 'cursor']),
+  listPosTransactions: Object.freeze([
+    'limit', 'cursor', 'terminalId', 'from', 'to', 'type', 'cardBrand',
+    'minAmountMinor', 'maxAmountMinor', 'provisional',
+  ]),
+  listPosStatement: Object.freeze(['limit', 'cursor', 'terminalId', 'from', 'to']),
+});
+
+/** Widest `from` … `to` window of one POS transaction request, in days. */
+const BANK_POS_TRANSACTION_RANGE_MAX_DAYS = 92;
+
 /** Largest page (`limit` 1–100; the gateway's default is 25). */
 const BANK_CONNECT_MAX_LIMIT = 100;
 /** Most account ids one `accountId` filter may carry. */
@@ -240,9 +358,23 @@ module.exports = {
   BANK_CONNECT_MAX_LIMIT,
   BANK_CONNECT_MAX_ACCOUNT_FILTER,
   BANK_CONNECT_BOOKED_RANGE_MAX_DAYS,
+  BankPosTransactionType,
+  BankPosChannel,
+  BankPosTransactionSource,
+  BankPosRecordStatus,
+  BankPosDayStatus,
+  BANK_POS_FILTERS,
+  BANK_POS_TRANSACTION_RANGE_MAX_DAYS,
+  BankPosEvents,
+  BANK_POS_EVENT_PATTERN,
+  BANK_POS_EVENT_TYPES,
+  BANK_POS_CARD_BRAND_PATTERN,
   BankTransferStatus,
   BankTransferRail,
   BankTransferInitiatedVia,
+  BankTransferArrival,
+  BankFastStatus,
+  BankTransferPreviewNote,
   BankFxOrderStatus,
   BankFxRequestedSide,
   BankTransferEvents,
@@ -255,4 +387,7 @@ module.exports = {
   BANK_TRANSFER_RECEIVER_NAME_MAX,
   BANK_TRANSFER_IBAN_MAX,
   BANK_TRANSFER_PAYMENT_PURPOSE_PATTERN,
+  BANK_TRANSFER_RECEIVER_FIELDS,
+  BANK_TRANSFER_RECIPIENT_NICKNAME_MAX,
+  BANK_TRANSFER_RECIPIENT_SEARCH_MAX,
 };
