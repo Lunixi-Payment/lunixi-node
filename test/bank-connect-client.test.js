@@ -23,6 +23,13 @@ const {
   BankSyncStatus,
   BankConnectEvents,
   BANK_CONNECT_EVENT_PATTERN,
+  BankProviderKind,
+  BankOnboardingMode,
+  BankCapabilityStatus,
+  BankCapabilityStatusReason,
+  BankConnectionEvents,
+  BANK_CONNECTION_EVENT_PATTERN,
+  BANK_CONNECTION_EVENT_TYPES,
   BANK_CONNECT_FILTERS,
   ConfigurationError,
   ApiError,
@@ -261,6 +268,59 @@ test('value sets match the gateway', () => {
   assert.deepEqual(Object.values(BankAvailability), ['AVAILABLE', 'COMING_SOON']);
   assert.deepEqual(Object.values(BankSyncStatus), ['QUEUED', 'SCHEDULED']);
   assert.deepEqual(Object.values(BankConnectEvents), ['bank_account.transaction.received']);
+  // bank-connect.constants.ts BANK_CONNECT_CAPABILITY_STATES; provider kind / onboarding mode of the catalogue.
+  assert.deepEqual(Object.values(BankProviderKind), ['BANK_DIRECT', 'AGGREGATOR', 'SIMULATOR']);
+  assert.deepEqual(Object.values(BankOnboardingMode), ['MANUAL', 'API']);
+  assert.deepEqual(Object.values(BankCapabilityStatus), ['ENABLED', 'DISABLED', 'SETUP_REQUIRED', 'BANK_DENIED', 'UNAVAILABLE']);
+  assert.deepEqual(Object.values(BankCapabilityStatusReason), [
+    'merchant_disabled', 'credential_fields', 'signing_certificate', 'provider_denied', 'not_supported_by_provider',
+  ]);
+  assert.deepEqual(Object.values(BankConnectionEvents), ['bank_connection.provider_changed']);
+  assert.deepEqual(BANK_CONNECTION_EVENT_TYPES, ['bank_connection.provider_changed']);
+  assert.equal(BANK_CONNECTION_EVENT_PATTERN, 'bank_connection.*');
+});
+
+test('banks carry their providers and connections their provider and feature states as sent', async () => {
+  const bankRow = {
+    bankId: BANK_ID, eftCode: '0000', name: 'ÖRNEK BANKA', availability: 'AVAILABLE', capabilities: ['ACCOUNT_LIST', 'BALANCE'],
+    providers: [
+      { providerCode: 'ORNEK_DIRECT', displayName: 'Örnek Banka', kind: 'BANK_DIRECT', capabilities: ['ACCOUNT_LIST', 'BALANCE'], onboardingMode: 'API', recommended: true },
+      { providerCode: 'ORNEK_HUB', displayName: 'Örnek Hub', kind: 'FUTURE_KIND', capabilities: ['ACCOUNT_LIST'], recommended: false },
+    ],
+  };
+  const connection = {
+    connectionId: CONNECTION_ID, bank: bankRef(), status: 'ACTIVE', statusReasonCode: 'provider_migrated', accountCount: 1,
+    providerCode: 'ORNEK_DIRECT', providerDisplayName: 'Örnek Banka', capabilities: ['ACCOUNT_LIST', 'BALANCE'],
+    capabilityStatus: [
+      { capability: 'ACCOUNT_LIST', status: 'ENABLED', since: '2026-01-01T07:00:00.000Z' },
+      { capability: 'BALANCE', status: 'ENABLED' },
+      { capability: 'POS_ACQUIRING', status: 'DISABLED', reason: 'merchant_disabled', since: '2026-01-02T07:00:00.000Z' },
+      { capability: 'OUTGOING_TRANSFER', status: 'SETUP_REQUIRED', reason: 'some_future_reason' },
+    ],
+  };
+  const answers = [page([bankRow]), envelope(connection)];
+  const { bank } = makeClient(() => jsonResponse(200, answers.shift()));
+
+  const [row] = (await bank.listBanks()).items;
+  assert.deepEqual(row.providers, bankRow.providers, 'unknown kinds pass through');
+  assert.equal(row.providers[0].recommended, true);
+  assert.equal(row.providers[1].onboardingMode, undefined, 'a field without a value is left out');
+
+  const read = await bank.getConnection(CONNECTION_ID);
+  assert.deepEqual(read, connection, 'unknown reasons pass through');
+  const disabled = read.capabilityStatus.find((entry) => entry.status === BankCapabilityStatus.DISABLED);
+  assert.equal(disabled.reason, BankCapabilityStatusReason.MERCHANT_DISABLED);
+  assert.ok(!read.capabilities.includes(BankCapability.POS_ACQUIRING), 'capabilities lists the ENABLED features only');
+});
+
+test('a feature turned off is 409 bank_connect.capability.disabled with details.capability', async () => {
+  const { bank } = makeClient(() => jsonResponse(409, {
+    code: 'bank_connect.capability.disabled', message: 'This feature is turned off on this bank connection.', details: { capability: 'OUTGOING_TRANSFER' },
+  }));
+  await assert.rejects(() => bank.transfers.create({
+    accountId: ACCOUNT_ID, receiverIban: 'TR050006200000000000000146', receiverName: 'Örnek Tedarik', amountMinor: '1000',
+  }, 'payout-0001'), (error) => error instanceof ApiError && error.statusCode === 409
+    && error.code === 'bank_connect.capability.disabled' && error.response.details.capability === 'OUTGOING_TRANSFER');
 });
 
 test('ids are escaped into the path and a 404 keeps its code', async () => {
@@ -352,4 +412,34 @@ test('bank_account.transaction.received verifies with WebhookVerifier', () => {
   assert.ok(event.type.startsWith(BANK_CONNECT_EVENT_PATTERN.slice(0, -1)));
   assert.deepEqual(event.data, data);
   assert.equal(event.raw.environment, 'TEST');
+});
+
+test('bank_connection.provider_changed verifies with WebhookVerifier', () => {
+  const secret = 'whsec_test_bank_connect';
+  const eventId = '7c6e9a1f-8d0b-5fca-8bec-9d1e3f5a7b8c';
+  const timestamp = new Date().toISOString();
+  const newConnectionId = '5b4d7f9a-6c8e-4a0b-9cad-7e9f1a3b5c6d';
+  const data = {
+    previousConnectionId: CONNECTION_ID, connectionId: newConnectionId, bankEftCode: '0000', bankName: 'ÖRNEK BANKA',
+    previousProviderCode: 'ORNEK_HUB', providerCode: 'ORNEK_DIRECT', providerDisplayName: 'Örnek Banka', status: 'ACTIVE',
+    accountLinks: [
+      { fromAccountId: ACCOUNT_ID, toAccountId: OTHER_ACCOUNT_ID, matchedBy: 'IBAN' },
+    ],
+    changedAt: '2026-01-01T10:00:00.000Z',
+  };
+  const body = JSON.stringify({
+    id: eventId, type: 'bank_connection.provider_changed', sourceService: 'bank-connect-service', organizationId: 'org_1',
+    productCode: 'BANK_CONNECT', environment: 'LIVE', eventVersion: 1, schemaVersion: 'v1', createdAt: timestamp, data,
+  });
+  const signature = crypto.createHmac('sha256', secret).update(`${eventId}.${timestamp}.${body}`).digest('hex');
+  const event = new WebhookVerifier(secret).verify(body, {
+    'x-lunixi-event-id': eventId,
+    'x-lunixi-event-type': 'bank_connection.provider_changed',
+    'x-lunixi-signature': `v2=${signature}`,
+    'x-lunixi-signature-timestamp': timestamp,
+  });
+  assert.equal(event.type, BankConnectionEvents.PROVIDER_CHANGED);
+  assert.ok(event.type.startsWith(BANK_CONNECTION_EVENT_PATTERN.slice(0, -1)));
+  assert.deepEqual(event.data, data);
+  assert.equal(event.data.accountLinks[0].matchedBy, 'IBAN');
 });

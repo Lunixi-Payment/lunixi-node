@@ -589,6 +589,15 @@ try {
 - New transactions arrive by the `bank_account.transaction.received` webhook
   (`BankConnectEvents.TRANSACTION_RECEIVED`); its `data` is typed as
   `BankAccountTransactionReceivedData`. Dedupe on `event.id`.
+- A bank lists the `providers` it can be connected through (recommended
+  first); a connection has its `providerCode` and the state of each feature in
+  `capabilityStatus` (`BankCapabilityStatus`; `capabilities` lists the ENABLED
+  ones). Choosing or changing the provider and turning features on or off
+  happen in the dashboard. When the provider changes, the connection is
+  replaced: the `bank_connection.provider_changed` webhook
+  (`BankConnectionEvents.PROVIDER_CHANGED`, `data` typed as
+  `BankConnectionProviderChangedData`) maps the old account ids to the new
+  ones in `accountLinks`.
 
 ### Transfers and currency exchange
 

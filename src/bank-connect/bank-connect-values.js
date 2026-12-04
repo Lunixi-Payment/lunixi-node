@@ -55,9 +55,12 @@ const BankTransactionType = Object.freeze({
 const BankAvailability = Object.freeze({ AVAILABLE: 'AVAILABLE', COMING_SOON: 'COMING_SOON' });
 
 /**
- * What a bank or a connection offers (`capabilities`). OUTGOING_TRANSFER and
- * FX_EXCHANGE: the connection can send transfers (`bankConnect.transfers`) and
- * exchange currency (`bankConnect.fx`).
+ * What a bank, a provider or a connection offers (`capabilities`).
+ * OUTGOING_TRANSFER and FX_EXCHANGE: the connection can send transfers
+ * (`bankConnect.transfers`) and exchange currency (`bankConnect.fx`). On a
+ * connection, `capabilities` lists only the ENABLED features; every feature
+ * but ACCOUNT_LIST can be turned on or off in the Lunixi dashboard (see the
+ * connection's `capabilityStatus`).
  */
 const BankCapability = Object.freeze({
   ACCOUNT_LIST: 'ACCOUNT_LIST',
@@ -65,8 +68,59 @@ const BankCapability = Object.freeze({
   TRANSACTIONS: 'TRANSACTIONS',
   OUTGOING_TRANSFER: 'OUTGOING_TRANSFER',
   FX_EXCHANGE: 'FX_EXCHANGE',
-  /** The bank's merchant (POS) records are read: `bankConnect.posAccounts`. Cannot be turned off. */
+  /** The bank's merchant (POS) records are read: `bankConnect.posAccounts`. Can be turned off in the dashboard. */
   POS_ACQUIRING: 'POS_ACQUIRING',
+});
+
+/**
+ * Kind of a bank's provider (`providers[].kind`): BANK_DIRECT (the bank's own
+ * API), AGGREGATOR (a licensed intermediary) or SIMULATOR (test bank). Unknown
+ * values may appear: pass them through.
+ */
+const BankProviderKind = Object.freeze({
+  BANK_DIRECT: 'BANK_DIRECT',
+  AGGREGATOR: 'AGGREGATOR',
+  SIMULATOR: 'SIMULATOR',
+});
+
+/**
+ * How a connection through the provider is set up (`providers[].onboardingMode`):
+ * API (set up online while connecting in the Lunixi dashboard) or MANUAL
+ * (set up with the bank; the details are entered after the connection is
+ * opened). Unknown values may appear: pass them through.
+ */
+const BankOnboardingMode = Object.freeze({ MANUAL: 'MANUAL', API: 'API' });
+
+/**
+ * State of one feature on a connection (`capabilityStatus[].status`).
+ * ENABLED: in use (listed in `capabilities`). DISABLED: turned off by you in
+ * the dashboard. SETUP_REQUIRED: needs more setup (see `reason`). BANK_DENIED:
+ * the bank or provider refused it. UNAVAILABLE: the provider does not offer it.
+ * Unknown values may appear: pass them through.
+ */
+const BankCapabilityStatus = Object.freeze({
+  ENABLED: 'ENABLED',
+  DISABLED: 'DISABLED',
+  SETUP_REQUIRED: 'SETUP_REQUIRED',
+  BANK_DENIED: 'BANK_DENIED',
+  UNAVAILABLE: 'UNAVAILABLE',
+});
+
+/**
+ * Why a feature is not ENABLED (`capabilityStatus[].reason`). Open set:
+ * unknown values may appear, pass them through.
+ */
+const BankCapabilityStatusReason = Object.freeze({
+  /** You turned the feature off in the dashboard. */
+  MERCHANT_DISABLED: 'merchant_disabled',
+  /** Bank credentials are missing for this feature. */
+  CREDENTIAL_FIELDS: 'credential_fields',
+  /** A signing certificate is missing for this feature. */
+  SIGNING_CERTIFICATE: 'signing_certificate',
+  /** The provider refused the feature. */
+  PROVIDER_DENIED: 'provider_denied',
+  /** The connection's provider does not offer the feature. */
+  NOT_SUPPORTED_BY_PROVIDER: 'not_supported_by_provider',
 });
 
 /** QUEUED: the read starts now or is already waiting. SCHEDULED: it runs at `scheduledAt`. */
@@ -91,6 +145,26 @@ const BankConnectEvents = Object.freeze({
 const BANK_CONNECT_EVENT_PATTERN = 'bank_account.*';
 
 const BANK_CONNECT_EVENT_TYPES = Object.freeze(Object.values(BankConnectEvents));
+
+/**
+ * Bank-connection webhook events (product BANK_CONNECT), in the same signed
+ * envelope as every Lunixi webhook. PROVIDER_CHANGED: a connection moved to
+ * another provider (chosen in the Lunixi dashboard). The connection is
+ * replaced: `data.previousConnectionId` is DISCONNECTED with the status reason
+ * `provider_migrated` and `data.connectionId` is the new one (`status` ACTIVE,
+ * or PENDING_SETUP when it needs more setup);
+ * `data.accountLinks` maps each old account id to the new one. `data`:
+ * previousConnectionId, connectionId, bankEftCode, bankName,
+ * previousProviderCode, providerCode, providerDisplayName, status,
+ * accountLinks, changedAt. A field without a value is `null`. The event id is
+ * the same on every redelivery: dedupe on it.
+ */
+const BankConnectionEvents = Object.freeze({ PROVIDER_CHANGED: 'bank_connection.provider_changed' });
+
+/** Subscription pattern covering every bank-connection event. */
+const BANK_CONNECTION_EVENT_PATTERN = 'bank_connection.*';
+
+const BANK_CONNECTION_EVENT_TYPES = Object.freeze(Object.values(BankConnectionEvents));
 
 /**
  * Status of an outgoing transfer.
@@ -350,10 +424,17 @@ module.exports = {
   BankTransactionType,
   BankAvailability,
   BankCapability,
+  BankProviderKind,
+  BankOnboardingMode,
+  BankCapabilityStatus,
+  BankCapabilityStatusReason,
   BankSyncStatus,
   BankConnectEvents,
   BANK_CONNECT_EVENT_PATTERN,
   BANK_CONNECT_EVENT_TYPES,
+  BankConnectionEvents,
+  BANK_CONNECTION_EVENT_PATTERN,
+  BANK_CONNECTION_EVENT_TYPES,
   BANK_CONNECT_FILTERS,
   BANK_CONNECT_MAX_LIMIT,
   BANK_CONNECT_MAX_ACCOUNT_FILTER,

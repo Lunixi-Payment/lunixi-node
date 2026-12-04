@@ -3666,17 +3666,52 @@ export type BankTransactionTypeValue = (typeof BankTransactionType)[keyof typeof
 export const BankAvailability: { readonly AVAILABLE: 'AVAILABLE'; readonly COMING_SOON: 'COMING_SOON' };
 export type BankAvailabilityValue = (typeof BankAvailability)[keyof typeof BankAvailability];
 
-/** OUTGOING_TRANSFER / FX_EXCHANGE: the connection can send transfers / exchange currency. */
+/**
+ * OUTGOING_TRANSFER / FX_EXCHANGE: the connection can send transfers / exchange currency.
+ * Every feature but ACCOUNT_LIST can be turned on or off in the dashboard.
+ */
 export const BankCapability: {
   readonly ACCOUNT_LIST: 'ACCOUNT_LIST';
   readonly BALANCE: 'BALANCE';
   readonly TRANSACTIONS: 'TRANSACTIONS';
   readonly OUTGOING_TRANSFER: 'OUTGOING_TRANSFER';
   readonly FX_EXCHANGE: 'FX_EXCHANGE';
-  /** The bank's merchant (POS) records are read: `bankConnect.posAccounts`. */
+  /** The bank's merchant (POS) records are read: `bankConnect.posAccounts`. Can be turned off in the dashboard. */
   readonly POS_ACQUIRING: 'POS_ACQUIRING';
 };
 export type BankCapabilityValue = (typeof BankCapability)[keyof typeof BankCapability];
+
+/** Kind of a bank's provider: the bank's own API, a licensed intermediary or the test bank. */
+export const BankProviderKind: { readonly BANK_DIRECT: 'BANK_DIRECT'; readonly AGGREGATOR: 'AGGREGATOR'; readonly SIMULATOR: 'SIMULATOR' };
+export type BankProviderKindValue = (typeof BankProviderKind)[keyof typeof BankProviderKind];
+
+/** API: set up online while connecting in the dashboard. MANUAL: set up with the bank, details entered after the connection is opened. */
+export const BankOnboardingMode: { readonly MANUAL: 'MANUAL'; readonly API: 'API' };
+export type BankOnboardingModeValue = (typeof BankOnboardingMode)[keyof typeof BankOnboardingMode];
+
+/**
+ * State of one feature on a connection. ENABLED: in use (listed in `capabilities`). DISABLED: turned
+ * off by you. SETUP_REQUIRED: needs more setup. BANK_DENIED: refused by the bank or provider.
+ * UNAVAILABLE: the provider does not offer it.
+ */
+export const BankCapabilityStatus: {
+  readonly ENABLED: 'ENABLED';
+  readonly DISABLED: 'DISABLED';
+  readonly SETUP_REQUIRED: 'SETUP_REQUIRED';
+  readonly BANK_DENIED: 'BANK_DENIED';
+  readonly UNAVAILABLE: 'UNAVAILABLE';
+};
+export type BankCapabilityStatusValue = (typeof BankCapabilityStatus)[keyof typeof BankCapabilityStatus];
+
+/** Why a feature is not ENABLED (open set: unknown values may appear). */
+export const BankCapabilityStatusReason: {
+  readonly MERCHANT_DISABLED: 'merchant_disabled';
+  readonly CREDENTIAL_FIELDS: 'credential_fields';
+  readonly SIGNING_CERTIFICATE: 'signing_certificate';
+  readonly PROVIDER_DENIED: 'provider_denied';
+  readonly NOT_SUPPORTED_BY_PROVIDER: 'not_supported_by_provider';
+};
+export type BankCapabilityStatusReasonValue = (typeof BankCapabilityStatusReason)[keyof typeof BankCapabilityStatusReason];
 
 export const BankSyncStatus: { readonly QUEUED: 'QUEUED'; readonly SCHEDULED: 'SCHEDULED' };
 export type BankSyncStatusValue = (typeof BankSyncStatus)[keyof typeof BankSyncStatus];
@@ -3687,6 +3722,13 @@ export type BankConnectEventType = (typeof BankConnectEvents)[keyof typeof BankC
 export const BANK_CONNECT_EVENT_TYPES: readonly BankConnectEventType[];
 /** Subscription pattern covering every bank-account event. */
 export const BANK_CONNECT_EVENT_PATTERN: 'bank_account.*';
+
+/** Bank-connection webhook events (product BANK_CONNECT). PROVIDER_CHANGED: a connection moved to another provider. */
+export const BankConnectionEvents: { readonly PROVIDER_CHANGED: 'bank_connection.provider_changed' };
+export type BankConnectionEventType = (typeof BankConnectionEvents)[keyof typeof BankConnectionEvents];
+export const BANK_CONNECTION_EVENT_TYPES: readonly BankConnectionEventType[];
+/** Subscription pattern covering every bank-connection event. */
+export const BANK_CONNECTION_EVENT_PATTERN: 'bank_connection.*';
 
 /** Query filters each list call accepts; any other is refused before sending. */
 export const BANK_CONNECT_FILTERS: {
@@ -3714,22 +3756,55 @@ export interface BankConnectBank {
   bic?: string;
   country?: string;
   availability: BankAvailabilityValue;
-  /** Empty when the bank is COMING_SOON. */
+  /** What the recommended provider offers. Empty when the bank is COMING_SOON. */
   capabilities: BankCapabilityValue[];
+  /** Providers the bank can be connected through, the recommended one first. Empty when the bank is COMING_SOON. */
+  providers: BankConnectProvider[];
+}
+
+/** One provider of a bank. The provider is chosen or changed in the dashboard. */
+export interface BankConnectProvider {
+  providerCode: string;
+  /** Name to show. */
+  displayName: string;
+  kind?: BankProviderKindValue | string;
+  /** What a connection through this provider can offer. */
+  capabilities: BankCapabilityValue[];
+  onboardingMode?: BankOnboardingModeValue | string;
+  recommended: boolean;
+}
+
+/** The state of one feature on a connection. */
+export interface BankConnectionCapabilityStatus {
+  capability: BankCapabilityValue | string;
+  status: BankCapabilityStatusValue | string;
+  /** Why the feature is not ENABLED; see BankCapabilityStatusReason. */
+  reason?: BankCapabilityStatusReasonValue | string;
+  /** When the feature entered this state (ISO-8601). */
+  since?: string;
 }
 
 export interface BankConnection {
   connectionId: string;
   bank: BankRef;
   status: BankConnectionStatusValue;
-  /** Short snake_case reason of the status, e.g. `activated`. */
+  /**
+   * Short snake_case reason of the status, e.g. `activated`. `provider_migrated`: the provider was
+   * changed — the old connection is DISCONNECTED with it and the new one carries it too
+   * (`bank_connection.provider_changed`).
+   */
   statusReasonCode?: string;
   createdAt?: string;
   activatedAt?: string;
   lastSuccessfulSyncAt?: string;
   accountCount: number;
-  /** What this connection offers; OUTGOING_TRANSFER / FX_EXCHANGE enable `transfers` / `fx`. */
+  /** The connection's provider. */
+  providerCode?: string;
+  providerDisplayName?: string;
+  /** The ENABLED features; OUTGOING_TRANSFER / FX_EXCHANGE enable `transfers` / `fx`. */
   capabilities: BankCapabilityValue[];
+  /** The state of each feature, with the reason when it is not ENABLED. */
+  capabilityStatus: BankConnectionCapabilityStatus[];
 }
 
 /** How current an account's data is: at most one read from the bank per `minSyncIntervalSeconds`. */
@@ -3835,6 +3910,36 @@ export interface BankAccountTransactionReceivedData {
   counterpartyNameMasked: string | null;
   counterpartyIbanMasked: string | null;
   receiptNo: string | null;
+}
+
+/** How an account of the old connection was matched to the new one. */
+export type BankConnectionAccountLinkMatch = 'IBAN' | 'ACCOUNT_NUMBER';
+
+/** An account of the old connection and the same account on the new connection. */
+export interface BankConnectionAccountLink {
+  fromAccountId: string;
+  toAccountId: string;
+  matchedBy: BankConnectionAccountLinkMatch | string;
+}
+
+/**
+ * The `data` of a `bank_connection.provider_changed` webhook: a connection moved to another provider.
+ * The old connection (`previousConnectionId`) is DISCONNECTED with the status reason `provider_migrated`;
+ * `accountLinks` maps each old account id to the new one. A field without a value is `null`.
+ */
+export interface BankConnectionProviderChangedData {
+  previousConnectionId: string;
+  connectionId: string;
+  bankEftCode: string;
+  bankName: string | null;
+  previousProviderCode: string | null;
+  providerCode: string;
+  providerDisplayName: string | null;
+  /** Status of the new connection: ACTIVE, or PENDING_SETUP when it needs more setup in the dashboard. */
+  status: BankConnectionStatusValue | string;
+  accountLinks: BankConnectionAccountLink[];
+  /** ISO-8601. */
+  changedAt: string;
 }
 
 export interface BankConnectPage<T> {

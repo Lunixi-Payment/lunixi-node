@@ -38,6 +38,11 @@ const CURRENCY_PATTERN = /^[A-Z]{3}$/;
  * dashboard only. Another organisation's or the other environment's record is
  * 404, the same as a record that does not exist.
  *
+ * A bank lists its `providers` (recommended first); choosing or changing a
+ * connection's provider and turning its features on or off happen in the
+ * dashboard. A connection's `capabilities` lists the ENABLED features and
+ * `capabilityStatus` the state of each (BankCapabilityStatus).
+ *
  * Money movement lives on two sub-clients, available when the connection
  * offers it (`capabilities` has OUTGOING_TRANSFER / FX_EXCHANGE): `transfers`
  * (`BankTransferClient`), `fx` (`BankFxClient`) and the saved recipients of
@@ -63,7 +68,7 @@ class BankConnectClient {
     this.posAccounts = new BankPosClient(api);
   }
 
-  /** The bank catalogue: whether each bank can be connected and what is read from it. */
+  /** The bank catalogue: whether each bank can be connected, what is read from it and through which `providers`. */
   async listBanks(filters = {}) {
     return toPage(await read(this.api, '/banks', buildQuery(filters, 'listBanks')));
   }

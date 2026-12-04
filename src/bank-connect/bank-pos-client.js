@@ -103,7 +103,8 @@ class BankPosClient {
   /**
    * Brings the intraday read forward. `SCHEDULED` with `scheduledAt` when the
    * bank's read interval has not passed; a request while one is waiting joins
-   * it (`coalesced: true`).
+   * it (`coalesced: true`). 409 `bank_connect.capability.disabled` when
+   * POS_ACQUIRING is turned off on the connection.
    */
   async requestSync(posAccountId) {
     return unwrap(await this.api.request('POST', `${BASE}${accountPath(posAccountId)}/sync`, null, { stepUp: true }));

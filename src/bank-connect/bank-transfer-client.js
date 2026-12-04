@@ -29,7 +29,9 @@ const AMOUNT_FIELDS = new Set(['amountMinor', 'sourceAmountMinor', 'targetAmount
  * Outgoing bank transfers — `client.bankConnect.transfers`
  * (`/api/v1/bank-connect/transfers`, product BANK_CONNECT).
  *
- * Available on a connection whose `capabilities` include OUTGOING_TRANSFER.
+ * Available on a connection whose `capabilities` include OUTGOING_TRANSFER;
+ * when you turned the feature off in the dashboard, sending is 409
+ * `bank_connect.capability.disabled` (`details.capability`).
  * Every route, reads included, is signed and needs the
  * `bank-connect:transfer` scope; the key must have an IP allowlist and the
  * request must come from a listed IP (403
@@ -182,7 +184,9 @@ class BankTransferRecipientClient {
  * Currency exchange between two of your accounts — `client.bankConnect.fx`
  * (`/api/v1/bank-connect/fx`, product BANK_CONNECT).
  *
- * Available on a connection whose `capabilities` include FX_EXCHANGE. The two
+ * Available on a connection whose `capabilities` include FX_EXCHANGE; when
+ * you turned the feature off in the dashboard, quotes and orders are 409
+ * `bank_connect.capability.disabled` (`details.capability`). The two
  * accounts are active accounts of the same connection in different
  * currencies. Same scope and IP allowlist rule as transfers.
  *
