@@ -866,12 +866,45 @@ export interface PaymentAction {
   maskedBusinessName?: string;
   stepUpRequired?: true;
   redirect?: { url: string };
+  /**
+   * `REDIRECT` of a payment that can continue on the buyer's phone: a short link
+   * for a QR code. Draw the QR from `handoff.url` on computers, tablets and
+   * devices; on a phone send the buyer to `redirect.url` instead.
+   */
+  handoff?: PaymentActionHandoff;
   /** `DISPLAY`: QR payload and optional six-digit short code (meal card). */
   display?: { qrCode: string; shortCode?: string };
   /** `DISPLAY` of a `BANK_TRANSFER` payment: the transfer instruction to show the buyer. */
   bankTransfer?: PaymentActionBankTransfer;
   /** `APP_APPROVAL` of Request to Pay (`OPEN_BANKING`): the bank that received the payment request. */
   appApproval?: PaymentActionAppApproval;
+  /** `APP_APPROVAL` of `MOBILE_BILLING`: an approval SMS went to the buyer's line. */
+  smsApproval?: PaymentActionSmsApproval;
+}
+
+/**
+ * Mobile billing approved by SMS reply: the operator sent an approval message to the buyer's line and the
+ * buyer approves by replying to it. Nothing is confirmed; follow the result with `payments.get()` or the webhook.
+ */
+export interface PaymentActionSmsApproval {
+  /** Masked line the message went to; the full number is never returned. */
+  maskedTarget: string;
+  expiresAt: string;
+}
+
+/**
+ * Continue on phone (QR). Opening `url` on a phone binds it to the same payment
+ * request; it can be opened again until `expiresAt`. After the bank, the phone
+ * shows a neutral result page; the result reaches you as usual (webhook,
+ * `payments.get()`).
+ */
+export interface PaymentActionHandoff {
+  /** Short link (`…/api/v1/t/{code}`); put it in the QR and show it as text. */
+  url: string;
+  /** ISO 8601. */
+  expiresAt: string;
+  /** `HANDOFF_OPENED`: the link was opened on a phone; the buyer is at the bank. */
+  status: 'WAITING' | 'HANDOFF_OPENED';
 }
 
 /**

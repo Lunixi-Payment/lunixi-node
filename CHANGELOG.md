@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.0 — 2026-12-07
+
+- Payments: mobile billing approved by SMS reply. An `APP_APPROVAL` action of `MOBILE_BILLING` carries `smsApproval` (`PaymentActionSmsApproval`: `maskedTarget`, `expiresAt`): the operator sent an approval message to the buyer's line and the buyer approves by replying to it. Nothing is confirmed; follow the result with `payments.get()` or the webhook. Type only; no new methods.
+- `PaymentAction.handoff?: PaymentActionHandoff` (`{ url, expiresAt, status: 'WAITING' | 'HANDOFF_OPENED' }`): continue on phone (QR). On `REDIRECT` payments that support it, draw a QR from `handoff.url` on computers, tablets and devices; on a phone send the buyer to `redirect.url`. Types only.
+
 ## 2.4.0 — 2026-12-04
 
 - Bank accounts: provider choice and feature states. `listBanks()` rows carry `providers[]` (`BankConnectProvider`: `providerCode`, `displayName`, `kind?`, `capabilities`, `onboardingMode?`, `recommended`; the recommended provider first, empty for a COMING_SOON bank); the bank's `capabilities` keeps its meaning (the recommended provider's). Connections carry `providerCode?`, `providerDisplayName?` and `capabilityStatus[]` (`BankConnectionCapabilityStatus`: `capability`, `status`, `reason?`, `since?`); `capabilities` now lists only the ENABLED features. New values `BankProviderKind` (`BANK_DIRECT`, `AGGREGATOR`, `SIMULATOR`), `BankOnboardingMode` (`MANUAL`, `API`), `BankCapabilityStatus` (`ENABLED`, `DISABLED`, `SETUP_REQUIRED`, `BANK_DENIED`, `UNAVAILABLE`) and `BankCapabilityStatusReason` (`merchant_disabled`, `credential_fields`, `signing_certificate`, `provider_denied`, `not_supported_by_provider`); unknown values pass through as sent. `POS_ACQUIRING` can now be turned off. New connection status reason `provider_migrated`. Choosing or changing the provider and turning features on or off happen in the Lunixi dashboard; there are no new methods.
