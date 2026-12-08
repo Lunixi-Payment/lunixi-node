@@ -3,6 +3,14 @@
 const { ConfigurationError } = require('../errors');
 const { toEvaluateBody } = require('./evaluate-request');
 const { toUkClaimBody, toActorId } = require('./uk-claim-request');
+const {
+  toListId,
+  toCreateBody,
+  toUpdateBody,
+  toAddItemsBody,
+  toRemoveItemsBody,
+  toItemsQuery,
+} = require('./named-list-request');
 
 const BASE = '/api/v1/fraud';
 
@@ -159,12 +167,131 @@ class FraudUkClaimsClient {
   }
 }
 
+const LIST_ACTOR = 'the person in your organization making the change';
+
+/**
+ * Named lists, referenced in rule values as `@list:<slug>`.
+ *
+ * Needs the `fraud:manage_lists` permission. Writes need `actorId` (sent as
+ * `X-Actor-Id`, written to the audit log). Changes reach decisions within
+ * seconds; flows do not need to be republished. Ready-made lists
+ * (`scope: "platform"`, `readOnly: true`) can be read but not changed.
+ */
+class FraudNamedListsClient {
+  constructor(api) {
+    this.api = api;
+  }
+
+  /**
+   * Your lists and the platform's ready-made lists.
+   *
+   * @param {{includeArchived?: boolean}} filters
+   * @returns {Promise<object[]>}
+   */
+  async list(filters = {}) {
+    if (filters === null || typeof filters !== 'object' || Array.isArray(filters)) {
+      throw new ConfigurationError('Named list filters must be an object.');
+    }
+    for (const key of Object.keys(filters)) {
+      if (key !== 'includeArchived') {
+        throw new ConfigurationError(`Unknown named list filter "${key}"; the gateway rejects it with 400.`);
+      }
+    }
+    const query = filters.includeArchived === true ? { includeArchived: 'true' } : {};
+    const result = unwrap(await this.api.request('GET', `${BASE}/named-lists`, null, { query }));
+    return Array.isArray(result?.lists) ? result.lists : [];
+  }
+
+  /**
+   * Creates a list. The slug and value kind cannot be changed later.
+   *
+   * @param {{slug: string, label: string, valueKind: string, description?: string}} list
+   * @param {{actorId: string}} options
+   */
+  async create(list, options = {}) {
+    const actorId = toActorId(options.actorId, LIST_ACTOR);
+    return unwrap(await this.api.request('POST', `${BASE}/named-lists`, toCreateBody(list), { actorId }));
+  }
+
+  /**
+   * Changes the label and/or description.
+   *
+   * @param {string} listId
+   * @param {{label?: string, description?: string}} changes
+   * @param {{actorId: string}} options
+   */
+  async update(listId, changes, options = {}) {
+    const id = toListId(listId);
+    const actorId = toActorId(options.actorId, LIST_ACTOR);
+    return unwrap(await this.api.request('PATCH', `${BASE}/named-lists/${id}`, toUpdateBody(changes), { actorId }));
+  }
+
+  /**
+   * Archives a list. A list used by a flow or rule group that is not archived
+   * is refused with 409 `fraud.named_list.in_use` (`details.usage`).
+   *
+   * @param {string} listId
+   * @param {{actorId: string}} options
+   */
+  async archive(listId, options = {}) {
+    const id = toListId(listId);
+    const actorId = toActorId(options.actorId, LIST_ACTOR);
+    return unwrap(await this.api.request('DELETE', `${BASE}/named-lists/${id}`, null, { actorId }));
+  }
+
+  /**
+   * One page of a list's values: `{ list, items, total, limit, offset }`.
+   * Personal data kinds are returned masked; `search` matches an exact value.
+   *
+   * @param {string} listId
+   * @param {{limit?: number, offset?: number, search?: string}} filters
+   */
+  async listItems(listId, filters = {}) {
+    const id = toListId(listId);
+    const query = toItemsQuery(filters);
+    return unwrap(await this.api.request('GET', `${BASE}/named-lists/${id}/items`, null, { query }));
+  }
+
+  /**
+   * Adds up to 5,000 values. Values already on the list are reported, not
+   * rewritten. Every row comes back with a `verdict` (`new`, `already_listed`,
+   * `duplicate_in_request`, `invalid`) and, when invalid, a `reason`. With
+   * `dryRun: true` nothing is written.
+   *
+   * @param {string} listId
+   * @param {Array<{value: string, note?: string, expiresAt?: string}>} items
+   * @param {{actorId: string, dryRun?: boolean}} options
+   */
+  async addItems(listId, items, options = {}) {
+    const id = toListId(listId);
+    const actorId = toActorId(options.actorId, LIST_ACTOR);
+    const body = toAddItemsBody(items, options.dryRun);
+    return unwrap(await this.api.request('POST', `${BASE}/named-lists/${id}/items`, body, { actorId }));
+  }
+
+  /**
+   * Removes values by value and/or by item id (up to 5,000 together).
+   * Returns `removed`, `notFound`, `invalid`, `listVersion`, `itemCount`.
+   *
+   * @param {string} listId
+   * @param {{values?: string[], itemIds?: string[]}} selection
+   * @param {{actorId: string}} options
+   */
+  async removeItems(listId, selection, options = {}) {
+    const id = toListId(listId);
+    const actorId = toActorId(options.actorId, LIST_ACTOR);
+    const body = toRemoveItemsBody(selection);
+    return unwrap(await this.api.request('POST', `${BASE}/named-lists/${id}/items/remove`, body, { actorId }));
+  }
+}
+
 class FraudClient {
   constructor(api) {
     this.api = api;
     this.events = new FraudEventsClient(api);
     this.decisions = new FraudDecisionsClient(api);
     this.ukClaims = new FraudUkClaimsClient(api);
+    this.namedLists = new FraudNamedListsClient(api);
   }
 
   /**
@@ -179,4 +306,10 @@ class FraudClient {
   }
 }
 
-module.exports = { FraudClient, FraudEventsClient, FraudDecisionsClient, FraudUkClaimsClient };
+module.exports = {
+  FraudClient,
+  FraudEventsClient,
+  FraudDecisionsClient,
+  FraudUkClaimsClient,
+  FraudNamedListsClient,
+};

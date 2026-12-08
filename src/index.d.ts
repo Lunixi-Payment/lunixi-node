@@ -2852,12 +2852,148 @@ export class FraudUkClaimsClient {
   open(claim: UkClaimOpenRequest, options: { actorId: string }): Promise<UkClaim>;
 }
 
+export type NamedListValueKind =
+  | 'country' | 'currency' | 'mcc' | 'bin' | 'ip' | 'asn' | 'customer_id' | 'terminal_id' | 'text'
+  | 'email' | 'phone' | 'tc_number' | 'card_fingerprint';
+export type NamedListItemVerdict = 'new' | 'duplicate_in_request' | 'already_listed' | 'invalid';
+export type NamedListItemReason = 'invalid_value' | 'note_too_long' | 'invalid_expires_at';
+
+export interface NamedList extends JsonObject {
+  id: string;
+  slug: string;
+  /** `@list:<slug>`: the value to write in a rule. */
+  reference: string;
+  label: string;
+  description: string | null;
+  valueKind: NamedListValueKind;
+  /** `email`, `phone`, `tc_number`, `card_fingerprint`: values are returned masked. */
+  personalData: boolean;
+  scope: 'platform' | 'merchant';
+  /** Ready-made platform lists are read-only. */
+  readOnly: boolean;
+  status: 'ACTIVE' | 'ARCHIVED';
+  version: number;
+  itemCount: number;
+  source: string | null;
+  asOf: string | null;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NamedListCreateRequest {
+  /** 2-64 lowercase letters, digits or underscores, starting with a letter. Cannot be changed. */
+  slug: string;
+  /** Up to 120 characters. */
+  label: string;
+  /** Cannot be changed. */
+  valueKind: NamedListValueKind;
+  /** Up to 500 characters. */
+  description?: string;
+}
+
+export interface NamedListUpdateRequest {
+  label?: string;
+  description?: string;
+}
+
+export interface NamedListItem extends JsonObject {
+  id: string;
+  /** Canonical value; masked for personal data kinds. */
+  value: string;
+  note: string | null;
+  expiresAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface NamedListItemPage {
+  list: NamedList;
+  items: NamedListItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface NamedListItemInput {
+  /** Value in the list's kind (`"TR"`, `"6011"`, an e-mail address …), up to 256 characters. */
+  value: string;
+  /** Up to 200 characters. */
+  note?: string;
+  /** ISO 8601; the value stops matching after this time. */
+  expiresAt?: string;
+}
+
+export interface NamedListAddRow {
+  index: number;
+  verdict: NamedListItemVerdict;
+  value?: string;
+  reason?: NamedListItemReason;
+}
+
+export interface NamedListAddResult {
+  dryRun: boolean;
+  listVersion: number;
+  itemCount: number;
+  added: number;
+  duplicates: number;
+  invalid: number;
+  rows: NamedListAddRow[];
+}
+
+export interface NamedListRemoveResult {
+  removed: number;
+  notFound: number;
+  invalid: number;
+  listVersion: number;
+  itemCount: number;
+}
+
+/** Writes need `actorId` (sent as `X-Actor-Id`): the person in your organization making the change. */
+export class FraudNamedListsClient {
+  list(filters?: { includeArchived?: boolean }): Promise<NamedList[]>;
+  create(list: NamedListCreateRequest, options: { actorId: string }): Promise<NamedList>;
+  update(listId: string, changes: NamedListUpdateRequest, options: { actorId: string }): Promise<NamedList>;
+  archive(listId: string, options: { actorId: string }): Promise<NamedList>;
+  listItems(listId: string, filters?: { limit?: number; offset?: number; search?: string }): Promise<NamedListItemPage>;
+  addItems(listId: string, items: NamedListItemInput[], options: { actorId: string; dryRun?: boolean }): Promise<NamedListAddResult>;
+  removeItems(
+    listId: string,
+    selection: { values?: string[]; itemIds?: string[] },
+    options: { actorId: string },
+  ): Promise<NamedListRemoveResult>;
+}
+
 export class FraudClient {
   readonly events: FraudEventsClient;
   readonly decisions: FraudDecisionsClient;
   readonly ukClaims: FraudUkClaimsClient;
+  readonly namedLists: FraudNamedListsClient;
   evaluate(request: FraudEvaluateRequest): Promise<FraudDecision>;
 }
+
+export const NAMED_LIST_VALUE_KINDS: readonly NamedListValueKind[];
+export const NAMED_LIST_PERSONAL_DATA_KINDS: readonly NamedListValueKind[];
+export const NAMED_LIST_ITEM_VERDICTS: readonly NamedListItemVerdict[];
+export const NAMED_LIST_ITEM_REASONS: readonly NamedListItemReason[];
+export const NAMED_LIST_SCOPES: readonly NamedList['scope'][];
+export const NAMED_LIST_STATUSES: readonly NamedList['status'][];
+export const NAMED_LIST_CREATE_FIELDS: readonly (keyof NamedListCreateRequest)[];
+export const NAMED_LIST_UPDATE_FIELDS: readonly (keyof NamedListUpdateRequest)[];
+export const NAMED_LIST_ITEM_FIELDS: readonly (keyof NamedListItemInput)[];
+export const NAMED_LIST_REMOVE_FIELDS: readonly ('values' | 'itemIds')[];
+export const NAMED_LIST_REFERENCE_PREFIX: '@list:';
+export const NAMED_LIST_SLUG_PATTERN: RegExp;
+export const NAMED_LIST_LIMITS: {
+  readonly listsPerMerchant: 200;
+  readonly itemsPerList: 100000;
+  readonly itemsPerCall: 5000;
+  readonly labelLength: 120;
+  readonly descriptionLength: 500;
+  readonly noteLength: 200;
+  readonly valueLength: 256;
+  readonly pageSizeMax: 500;
+};
 
 export const UK_CLAIM_FIELDS: readonly (keyof UkClaimOpenRequest)[];
 export const UK_CLAIM_PAYMENT_FIELDS: readonly (keyof UkClaimPayment)[];
@@ -8290,7 +8426,8 @@ export class KycClient {
 
 export const IDENTITY_ANALYZE_FIELDS: readonly string[];
 export type IdentityOperation =
-  | 'analyzeSync' | 'analyze' | 'accountLinks' | 'getSession' | 'relatedSessions' | 'timeline' | 'topSources' | 'listSessions';
+  | 'analyzeSync' | 'analyze' | 'accountLinks' | 'getSession' | 'relatedSessions' | 'timeline' | 'topSources' | 'listSessions'
+  | 'verifyAgent' | 'createAgentMandate' | 'getAgentMandate' | 'listAgentMandates' | 'revokeAgentMandate';
 export const IDENTITY_ROUTES: Readonly<Record<IdentityOperation, ProductRoute>>;
 
 export interface IdentityAnalyzeRequest {
@@ -8348,7 +8485,297 @@ export class IdentityClient {
   timeline(traceId: string): Promise<JsonObject>;
   topSources(filters?: { days?: number; limit?: number }): Promise<JsonObject>;
   listSessions(filters?: { fingerprintId?: string; deviceId?: string; paymentId?: string; limit?: number }): Promise<ProductPage>;
+  /** Agent verification without a browser (`/api/v1/identity/agents/verify`). */
+  readonly agents: IdentityAgentsClient;
+  /** Agent mandates (`/api/v1/identity/agent-mandates`). */
+  readonly agentMandates: IdentityAgentMandatesClient;
 }
+
+// ── Identity: agent verification and agent mandates ─────────────────────────
+
+export const IDENTITY_AGENT_VERIFY_FIELDS: readonly string[];
+export const IDENTITY_AGENT_MANDATE_CREATE_FIELDS: readonly string[];
+export const IDENTITY_AGENT_SURFACES: readonly IdentityAgentSurface[];
+export const IDENTITY_AGENT_PRODUCT_CONTEXTS: readonly IdentityAgentProductContext[];
+export const IDENTITY_AGENT_CLASSIFICATIONS: readonly IdentityAgentClassification[];
+export const IDENTITY_AGENT_MANDATE_EVIDENCE_STATUSES: readonly IdentityAgentMandateEvidenceStatus[];
+export const IDENTITY_AGENT_MANDATE_STATUSES: readonly IdentityAgentMandateStatus[];
+export const IDENTITY_AGENT_MANDATE_REASON_CODES: readonly IdentityAgentMandateReasonCode[];
+export const IDENTITY_AGENT_CONSUMPTION_SKIP_REASONS: readonly IdentityAgentConsumptionSkipReason[];
+export const IdentityAgentErrorCode: {
+  readonly VERIFY_INVALID_INPUT: 'identity.agent_verify.invalid_input';
+  readonly VERIFY_PROOF_TYPE_UNSUPPORTED: 'identity.agent_verify.proof_type_unsupported';
+  readonly VERIFY_IDEMPOTENCY_CONFLICT: 'identity.agent_verify.idempotency_conflict';
+  readonly VERIFY_IN_PROGRESS: 'identity.agent_verify.in_progress';
+  readonly VERIFY_VERIFICATION_UNAVAILABLE: 'identity.agent_verify.verification_unavailable';
+  readonly VERIFY_SIGNING_UNAVAILABLE: 'identity.agent_verify.signing_unavailable';
+  readonly VERIFY_IDEMPOTENCY_UNAVAILABLE: 'identity.agent_verify.idempotency_unavailable';
+  readonly VERIFY_CONSUMPTION_UNCERTAIN: 'identity.agent_verify.consumption_uncertain';
+  readonly VERIFY_MERCHANT_DOMAINS_UNAVAILABLE: 'identity.agent_verify.merchant_domains_unavailable';
+  readonly MANDATE_INVALID_INPUT: 'identity.agent_mandate.invalid_input';
+  readonly MANDATE_NOT_FOUND: 'identity.agent_mandate.not_found';
+};
+export type IdentityAgentErrorCodeValue = (typeof IdentityAgentErrorCode)[keyof typeof IdentityAgentErrorCode];
+
+export type IdentityAgentSurface = 'api' | 'mcp';
+export type IdentityAgentProductContext =
+  | 'live_session' | 'payment_form' | 'hosted_payment_form' | 'kyc' | 'direct_api' | 'manual_review' | 'simulation';
+/** `none` = no agent proof (not "a human"). `verification_failed` is an answer, not an error. */
+export type IdentityAgentClassification =
+  | 'none' | 'suspected_agent' | 'declared_unverified' | 'verified_agent' | 'verification_failed';
+export type IdentityAgentMandateEvidenceStatus =
+  | 'none' | 'valid' | 'exceeded' | 'expired' | 'revoked' | 'mismatch' | 'not_yet_valid';
+export type IdentityAgentMandateStatus = 'active' | 'revoked' | 'exhausted' | 'expired';
+export type IdentityAgentMandateReasonCode =
+  | 'subject_mismatch' | 'revoked' | 'expired' | 'not_yet_valid' | 'exhausted' | 'agent_mismatch' | 'context_not_allowed'
+  | 'recipient_not_allowed' | 'currency_mismatch' | 'per_transaction_limit' | 'count_limit' | 'total_limit' | 'not_found';
+export type IdentityAgentConsumptionSkipReason =
+  | 'consume_not_requested' | 'mandate_not_provided' | 'agent_not_verified' | 'subject_ref_missing' | 'replay_unprotected';
+
+/** The agent's HTTP message signature, forwarded exactly as it reached your server. */
+export interface IdentityAgentHttpSignature {
+  /** `Signature` header. */
+  signature?: string;
+  /** `Signature-Input` header. */
+  signatureInput?: string;
+  /** `Signature-Agent` header. */
+  signatureAgent?: string;
+  /** Request method (`POST`). */
+  method: string;
+  /** The host the agent addressed (`shop.example.com`); checked against your registered origins. */
+  authority: string;
+  /** Request path starting with `/` (a query in it is split off by the server). */
+  path: string;
+  /** Raw query string without the leading `?`. */
+  query?: string;
+}
+
+export interface IdentityAgentVerifyRequest {
+  /** Only an HTTP message signature; `{}` means no proof. `botTrust` is refused before sending. */
+  agentProof?: { httpSignature?: IdentityAgentHttpSignature };
+  surface: IdentityAgentSurface;
+  /** 8-128 of `A-Z a-z 0-9 . _ : -`. The same key returns the first answer (`replayed: true`). */
+  idempotencyKey: string;
+  /** UUID of a mandate; needs `amount` and `currency`. */
+  mandateId?: string;
+  /** Minor-unit integer string (`"12500"`). */
+  amount?: string;
+  currency?: string;
+  /** Your customer id (stored only as a keyed hash); required for a debit. */
+  subjectRef?: string;
+  context?: { toolName?: string; productContext?: IdentityAgentProductContext; recipientRef?: string };
+  /** Debit the mandate (only for a verified agent with `subjectRef` and a replay-protected signature). */
+  consume?: boolean;
+}
+
+export interface IdentityAgentMandateEvidence {
+  status: IdentityAgentMandateEvidenceStatus | string;
+  /** Always false until user confirmation of mandates is offered. */
+  userConfirmed: boolean;
+  reason?: IdentityAgentMandateReasonCode | string;
+}
+
+/** The `agent` block. Evidence, not a decision. */
+export interface IdentityAgentEvidence {
+  classification: IdentityAgentClassification | string;
+  declaredBy: 'none' | 'signature' | 'bot_trust' | 'browser' | 'user_agent' | string;
+  family?: string;
+  /** Empty without a browser. */
+  inputModes: string[];
+  /** `not_measured` without a browser. */
+  humanEvidence: 'present' | 'partial' | 'absent' | 'not_measured' | string;
+  mandate: IdentityAgentMandateEvidence;
+  evidence: string[];
+  reasonCodes: string[];
+  observations: string[];
+}
+
+export interface IdentityAgentMandateConsumption {
+  requested: boolean;
+  performed: boolean;
+  skippedReason?: IdentityAgentConsumptionSkipReason | string;
+  /** `allowed`, a reason code, or `not_found`. */
+  outcome?: 'allowed' | IdentityAgentMandateReasonCode | string;
+  replayed?: boolean;
+  status?: IdentityAgentMandateStatus | string;
+  /** Minor-unit integer string. */
+  remainingTotal?: string;
+}
+
+/**
+ * The signed evidence (JWS). Returned only for an asymmetric signature
+ * (`verifiable: true`); otherwise `verifiable: false` with `alg`, or
+ * `reason: 'signing_unavailable'` when signing failed after the mandate was
+ * debited.
+ */
+export type IdentityAgentProof =
+  | { verifiable: true; token: string; alg: string; kid?: string }
+  | { verifiable: false; alg: string }
+  | { verifiable: false; reason: 'signing_unavailable' };
+
+export interface IdentityAgentVerification {
+  verificationId: string;
+  /** Read later through the fraud decision path. */
+  snapshotId: string;
+  surface: IdentityAgentSurface;
+  agent: IdentityAgentEvidence;
+  mandateConsumption: IdentityAgentMandateConsumption;
+  proof: IdentityAgentProof;
+  computedAt: string;
+  expiresAt: string;
+  /** True when the same `idempotencyKey` was answered before (the content is the first answer). */
+  replayed: boolean;
+}
+
+/** `client.identity.agents`. */
+export class IdentityAgentsClient {
+  constructor(api: ApiClient);
+  /** Evidence only; an unverified agent is an answer, not an error. */
+  verify(request: IdentityAgentVerifyRequest): Promise<IdentityAgentVerification>;
+}
+
+export interface IdentityAgentMandateCreateRequest {
+  /** Only your own customer id; stored as a keyed hash. */
+  subject: { type: 'account'; id: string };
+  agent: { issuerId: string; actorId?: string };
+  /** Minor-unit integer strings; `perTransactionMax` ≤ `totalMax`. `maxCount` 1-1,000,000. */
+  limits: { perTransactionMax: string; totalMax: string; currency: string; maxCount?: number };
+  scope?: { productContexts?: IdentityAgentProductContext[]; recipientRefs?: string[] };
+  /** ISO 8601; default now. */
+  validFrom?: string | Date;
+  /** ISO 8601; at most 366 days after `validFrom`. */
+  validUntil: string | Date;
+}
+
+export interface IdentityAgentMandate {
+  id: string;
+  status: IdentityAgentMandateStatus | string;
+  subject: { type: string; hash: string };
+  agent: { issuerId: string; actorId: string | null };
+  limits: { perTransactionMax: string; totalMax: string; currency: string; maxCount: number | null };
+  scope: { productContexts: string[] | null; recipientHashes: string[] | null };
+  usage: { consumedTotal: string; consumedCount: number; remainingTotal: string };
+  validFrom: string;
+  validUntil: string;
+  userConfirmation: { method: 'none' | 'passkey' | string; confirmed: boolean };
+  /** SHA-256 (hex) of the signed content. */
+  documentDigest: string;
+  signingAlg: string;
+  /** True only for an asymmetric signature; then `documentJws` and `signingKid` are present. */
+  documentVerifiable: boolean;
+  documentJws?: string;
+  signingKid?: string;
+  createdBy: string;
+  createdAt: string;
+  revokedAt: string | null;
+}
+
+/** `client.identity.agentMandates`. A missing (or another merchant's) mandate throws `ApiError` `identity.agent_mandate.not_found`. */
+export class IdentityAgentMandatesClient {
+  constructor(api: ApiClient);
+  create(request: IdentityAgentMandateCreateRequest): Promise<IdentityAgentMandate>;
+  get(mandateId: string): Promise<IdentityAgentMandate>;
+  /** Newest first; keyset cursor. */
+  list(filters?: { limit?: number; cursor?: string; status?: IdentityAgentMandateStatus }): Promise<ProductPage<IdentityAgentMandate>>;
+  iterate(filters?: { limit?: number; cursor?: string; status?: IdentityAgentMandateStatus }): AsyncGenerator<IdentityAgentMandate, void, unknown>;
+  revoke(mandateId: string, options?: { reason?: string }): Promise<IdentityAgentMandate>;
+}
+
+// ── Agent guard (MCP tool handlers) ─────────────────────────────────────────
+
+export type AgentGuardOutcome = 'allow' | 'deny' | 'require_confirmation';
+export const AGENT_GUARD_OUTCOMES: readonly AgentGuardOutcome[];
+
+export interface AgentGuardDecisionValue {
+  readonly outcome: AgentGuardOutcome;
+  readonly reason?: string | null;
+}
+
+export const AgentGuardDecision: {
+  allow(): AgentGuardDecisionValue;
+  deny(reason?: string): AgentGuardDecisionValue;
+  requireConfirmation(reason?: string): AgentGuardDecisionValue;
+};
+
+export interface AgentProof {
+  transport: 'http' | 'stdio';
+  httpSignature: IdentityAgentHttpSignature | null;
+}
+
+export interface AgentGuardMandate {
+  mandateId?: string;
+  /** Minor-unit integer string. */
+  amount?: string;
+  currency?: string;
+  subjectRef?: string;
+  recipientRef?: string;
+  /** Debit the mandate during verification (before your policy runs). Default false. */
+  consume?: boolean;
+}
+
+/** What the policy sees. */
+export interface AgentGuardEvidence {
+  /** The `agents.verify` answer; null when it failed and `onVerifyError` is `allow`. */
+  readonly verification: IdentityAgentVerification | null;
+  readonly verifyError: { statusCode: number; code: string | null } | null;
+  readonly transport: 'http' | 'stdio';
+  readonly proofPresented: boolean;
+  readonly mandate: { mandateId: string; amount?: string; currency?: string; consumeRequested: boolean } | null;
+  readonly idempotencyKey: string;
+}
+
+export interface AgentGuardContext {
+  evidence: AgentGuardEvidence;
+  idempotencyKey: string;
+}
+
+export interface AgentGuardOptions<Args = unknown, Ctx = unknown, Rejected = never> {
+  identity: LunixiClient | IdentityClient | IdentityAgentsClient;
+  extractProof(callContext: Ctx): AgentProof | Promise<AgentProof>;
+  /** The same for a retry of the same call, different for another call. */
+  callId(callContext: Ctx, args: Args): string | Promise<string>;
+  /** Your rule. Required: there is no default. */
+  policy(evidence: AgentGuardEvidence, callContext: Ctx): AgentGuardDecisionValue | Promise<AgentGuardDecisionValue>;
+  resolveMandate?(callContext: Ctx, args: Args): AgentGuardMandate | null | Promise<AgentGuardMandate | null>;
+  /** Default `deny`. `allow` still runs the policy, with `verification: null`. */
+  onVerifyError?: 'deny' | 'allow';
+  surface?: IdentityAgentSurface;
+  toolName?: string;
+  productContext?: IdentityAgentProductContext;
+  /** Return a value instead of throwing `AgentGuardRejectedError`. */
+  onReject?(error: AgentGuardRejectedError, args: Args, callContext: Ctx): Rejected | Promise<Rejected>;
+}
+
+export class AgentGuardRejectedError extends LunixiError {
+  readonly outcome: 'deny' | 'require_confirmation';
+  /** The policy's reason, or `verify_unavailable` / `verify_rejected`. */
+  readonly reason: string | null;
+  readonly evidence: AgentGuardEvidence | null;
+}
+
+export function withAgentGuard<Args = unknown, Ctx = unknown, Result = unknown, Rejected = never>(
+  handler: (args: Args, callContext: Ctx, guard: AgentGuardContext) => Result | Promise<Result>,
+  options: AgentGuardOptions<Args, Ctx, Rejected>,
+): (args: Args, callContext: Ctx) => Promise<Result | Rejected>;
+
+export function agentGuardIdempotencyKey(input: { toolName?: string | null; callId: string; args: unknown }): string;
+
+export interface AgentGuardHttpRequest {
+  method: string;
+  /** Origin-form (`/mcp?x=1`) or absolute URL. */
+  url?: string;
+  path?: string;
+  headers: Record<string, string | string[] | undefined> | { get(name: string): string | null | undefined };
+}
+
+export function streamableHttpProofExtractor<Ctx = { request?: AgentGuardHttpRequest }>(options?: {
+  request?: (callContext: Ctx) => AgentGuardHttpRequest | null | undefined;
+  /** The host the agent addressed, when a proxy rewrites `Host`. */
+  authority?: string;
+}): (callContext: Ctx) => AgentProof;
+
+/** stdio has no HTTP layer: the proof is always null. */
+export function stdioProofExtractor(): (callContext?: unknown) => AgentProof;
 
 // ── Marketplace (sub-dealers) ───────────────────────────────────────────────
 

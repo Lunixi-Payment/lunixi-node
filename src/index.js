@@ -22,6 +22,7 @@ const { ReferenceClient } = require('./reference/reference-client');
 const { InsuranceItemCategory, ProductCategory } = require('./payment/basket-item-values');
 const { FraudClient } = require('./fraud/fraud-client');
 const UK_CLAIM_VALUES = require('./fraud/uk-claim-values');
+const NAMED_LIST_VALUES = require('./fraud/named-list-values');
 const { WalletClient, WalletCustomerSessions } = require('./wallet/wallet-client');
 const { WalletPortalClient } = require('./wallet/wallet-portal-client');
 const { InMemoryWalletCustomerTokenStore } = require('./wallet/wallet-customer-tokens');
@@ -54,7 +55,9 @@ const {
 const subscriptionValues = require('./subscriptions/subscriptions-values');
 const { KycClient } = require('./kyc/kyc-client');
 const kycValues = require('./kyc/kyc-values');
-const { IdentityClient } = require('./identity/identity-client');
+const { IdentityClient, IdentityAgentsClient, IdentityAgentMandatesClient } = require('./identity/identity-client');
+const agentGuard = require('./agent-guard/agent-guard');
+const agentProof = require('./agent-guard/agent-proof');
 const identityValues = require('./identity/identity-values');
 const { MarketplaceClient } = require('./marketplace/marketplace-client');
 const marketplaceValues = require('./marketplace/marketplace-values');
@@ -149,12 +152,15 @@ module.exports = {
   SubscriptionUsage,
   KycClient,
   IdentityClient,
+  IdentityAgentsClient,
+  IdentityAgentMandatesClient,
   MarketplaceClient,
   FraudEvents,
   FRAUD_EVENT_TYPES,
   FraudDecisionValue,
   FRAUD_DECISION_VALUES,
   ...UK_CLAIM_VALUES,
+  ...NAMED_LIST_VALUES,
   FRAUD_EVALUATE_FIELDS,
   fraud: fraudTaxonomy,
   CardDetails,
@@ -403,6 +409,23 @@ module.exports = {
   IDENTITY_ROUTES: identityValues.IDENTITY_ROUTES,
   isIdentityDeviceShared: identityValues.isIdentityDeviceShared,
   identityLinkReasons: identityValues.identityLinkReasons,
+  IDENTITY_AGENT_VERIFY_FIELDS: identityValues.IDENTITY_AGENT_VERIFY_FIELDS,
+  IDENTITY_AGENT_MANDATE_CREATE_FIELDS: identityValues.IDENTITY_AGENT_MANDATE_CREATE_FIELDS,
+  IDENTITY_AGENT_SURFACES: identityValues.IDENTITY_AGENT_SURFACES,
+  IDENTITY_AGENT_PRODUCT_CONTEXTS: identityValues.IDENTITY_AGENT_PRODUCT_CONTEXTS,
+  IDENTITY_AGENT_CLASSIFICATIONS: identityValues.IDENTITY_AGENT_CLASSIFICATIONS,
+  IDENTITY_AGENT_MANDATE_EVIDENCE_STATUSES: identityValues.IDENTITY_AGENT_MANDATE_EVIDENCE_STATUSES,
+  IDENTITY_AGENT_MANDATE_STATUSES: identityValues.IDENTITY_AGENT_MANDATE_STATUSES,
+  IDENTITY_AGENT_MANDATE_REASON_CODES: identityValues.IDENTITY_AGENT_MANDATE_REASON_CODES,
+  IDENTITY_AGENT_CONSUMPTION_SKIP_REASONS: identityValues.IDENTITY_AGENT_CONSUMPTION_SKIP_REASONS,
+  IdentityAgentErrorCode: identityValues.IdentityAgentErrorCode,
+  withAgentGuard: agentGuard.withAgentGuard,
+  AgentGuardDecision: agentGuard.AgentGuardDecision,
+  AgentGuardRejectedError: agentGuard.AgentGuardRejectedError,
+  AGENT_GUARD_OUTCOMES: agentGuard.AGENT_GUARD_OUTCOMES,
+  agentGuardIdempotencyKey: agentGuard.agentGuardIdempotencyKey,
+  streamableHttpProofExtractor: agentProof.streamableHttpProofExtractor,
+  stdioProofExtractor: agentProof.stdioProofExtractor,
   MarketplaceDealerStatus: marketplaceValues.MarketplaceDealerStatus,
   MarketplaceDealerType: marketplaceValues.MarketplaceDealerType,
   MarketplaceMultiSellerPolicy: marketplaceValues.MarketplaceMultiSellerPolicy,

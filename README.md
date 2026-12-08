@@ -1001,6 +1001,105 @@ if (isIdentityDeviceShared(links)) { /* a second account on this device: review 
   `identitySnapshot`), not an allow / review / block verdict; that is the fraud
   decision.
 
+### Agents calling your API or MCP tools
+
+When an AI agent calls your API or a tool of your own MCP server, there is no
+browser and no fingerprint. `client.identity.agents.verify()` checks the
+agent's HTTP message signature that reached your server and, optionally, an
+agent mandate: what the customer allowed the agent to do. The answer is
+evidence. Lunixi does not allow or deny anything: your rule decides.
+
+```js
+// Once: the customer allows an agent to pay up to TRY 500 per payment, TRY 2,000 in total.
+const mandate = await client.identity.agentMandates.create({
+  subject: { type: 'account', id: 'customer-42' },          // your customer id, stored as a keyed hash
+  agent: { issuerId: 'agent.example', actorId: 'assistant-01' },
+  limits: { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY' },
+  validUntil: '2027-01-08T00:00:00Z',
+});
+
+// Per call: forward the signature headers exactly as received.
+const evidence = await client.identity.agents.verify({
+  agentProof: { httpSignature: { signature, signatureInput, signatureAgent, method: 'POST', authority: 'shop.example.com', path: '/mcp' } },
+  surface: 'mcp',
+  idempotencyKey: 'order-42-attempt-1',
+  mandateId: mandate.id, amount: '12500', currency: 'TRY', subjectRef: 'customer-42',
+  consume: true,
+});
+// evidence.agent.classification: verified_agent, verification_failed, none, …
+// evidence.agent.mandate.status: valid, exceeded, expired, revoked, mismatch, …
+```
+
+- Only an HTTP message signature is accepted as proof (`agentProof.botTrust`
+  is refused before sending). An agent that cannot be verified is an answer
+  (`verification_failed` or `none`), not an error.
+- The signature covers the request line and host, not the body: the amount
+  comes from your own code and is checked against the mandate.
+  Ed25519 signatures over `@method`, `@authority`, `@path`, `@query`,
+  `@target-uri`, `@scheme` and `signature-agent` can be verified; a signature
+  over other components (for example `content-digest`) is reported as failed.
+- `authority` must be one of the allowed origins of your active publishable
+  key for identity; otherwise the signature is reported as failed.
+- `consume: true` debits the mandate only for a verified agent, with
+  `subjectRef`, and a signature with a nonce; otherwise
+  `mandateConsumption.skippedReason` says why not. The same `idempotencyKey`
+  returns the first answer (`replayed: true`) and never debits twice; the same
+  key with another request is 409 `identity.agent_verify.idempotency_conflict`.
+- The signed evidence (`proof.token`) and the signed mandate (`documentJws`)
+  are returned only when they are signed with an asymmetric key
+  (`proof.verifiable: true`, `documentVerifiable: true`). Otherwise
+  `verifiable: false` and no signed copy comes back.
+- Mandates: `agentMandates.get(id)`, `list({ status, limit, cursor })`,
+  `iterate()`, `revoke(id, { reason })`. A mandate that is not yours throws
+  `ApiError` with code `identity.agent_mandate.not_found`.
+
+`withAgentGuard(handler, options)` puts this in front of an MCP tool handler
+without depending on an MCP library:
+
+```js
+const { withAgentGuard, AgentGuardDecision, streamableHttpProofExtractor } = require('@lunixi/node-sdk');
+
+const startPaymentTool = withAgentGuard(async (args, callContext, { idempotencyKey }) => {
+  return yourStartPayment({ ...args, idempotencyKey });      // runs only when your policy allows
+}, {
+  identity: client,
+  toolName: 'start_payment',
+  extractProof: streamableHttpProofExtractor({ authority: 'shop.example.com' }),
+  callId: (callContext, args) => `${callContext.customerId}:${args.orderReference}`,
+  resolveMandate: (callContext, args) => ({ mandateId: args.mandateId, amount: args.amount, currency: 'TRY', subjectRef: callContext.customerId, consume: true }),
+  policy: (evidence) => evidence.verification?.agent.classification === 'verified_agent'
+    && evidence.verification.agent.mandate.status === 'valid'
+    ? AgentGuardDecision.allow()
+    : AgentGuardDecision.deny('agent_not_allowed'),
+});
+```
+
+- **There is no default rule.** Without `policy` the guard is not created.
+  The policy returns `allow()`, `deny(reason)` or `requireConfirmation(reason)`;
+  anything but allow throws `AgentGuardRejectedError` (`outcome`, `reason`),
+  or returns what `onReject` returns (for example an MCP result with
+  `isError: true`).
+- **`onVerifyError` defaults to `'deny'`.** When the verification call fails
+  (network, timeout, 5xx, 429, a request still in progress) the call is denied.
+  With `'allow'` your policy still runs, with `evidence.verification: null`.
+  A rejected request (400, 409 conflict, 401/403) is always denied.
+- The idempotency key is `agk_` + SHA-256 of the tool name, your call id and
+  the arguments (keys sorted): a retried call sends the same key, so the
+  mandate is not debited twice. MCP gives no stable call id (a retry can carry
+  a new JSON-RPC id), so `callId` comes from your data. Reuse the key for the
+  payment you start.
+- With `consume: true` the mandate is debited during verification, before
+  your policy runs; a later deny does not give it back. Ask for the debit only
+  where your policy can allow.
+- **stdio:** a stdio tool call has no HTTP headers. `stdioProofExtractor()`
+  sends no proof, so the agent cannot be verified and the mandate is only
+  read, never debited. What the client says about itself in the message is
+  not proof. Decide in your policy what an unverified stdio call may do.
+- The guard writes nothing to logs and keeps signature headers, mandates and
+  tool arguments out of error messages.
+
+See `samples/11-agent-guard` and [the Turkish guide](docs/agent-guard.tr.md).
+
 ## Marketplace (sub-dealers)
 
 `client.marketplace` runs split charges across sub-dealers and manages the
@@ -1666,6 +1765,7 @@ node samples/07-payment-links/create-invoice-link.js
 node samples/08-wallet/transfer-w2w.js
 node samples/09-bank-accounts/list-accounts.js
 node samples/10-insurance/offer-insurance-in-payment.js
+node samples/11-agent-guard/create-agent-mandate.js
 ```
 
 Sample groups:
@@ -1680,6 +1780,7 @@ Sample groups:
 - `08-wallet`: end user, balances, W2W transfer, payment request, card top-up, QR, bulk payout, operations
 - `09-bank-accounts`: connections and accounts with freshness, balances, incoming transfers matched to orders, fresh-read request, transaction webhook endpoint
 - `10-insurance`: ticket cancellation insurance sold with your payment (eligibility, quote, order, premium item, bind), insurance data on the checkout item (prefill, quote on the payment), premium collected outside Lunixi with policy request, cancel and refund, policy PDF, orders, reconciliation summary and CSV, reference codes, webhook endpoint
+- `11-agent-guard`: agent mandate create / read / list, and a "start payment" MCP tool behind `withAgentGuard` (mount into your server)
 - `express`: minimal Express integration server
 - `nestjs`: provider/module/service/controller sample for NestJS applications
 

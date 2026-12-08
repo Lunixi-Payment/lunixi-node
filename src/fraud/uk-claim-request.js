@@ -48,11 +48,11 @@ function requireMinor(value, pattern, field) {
 }
 
 /** Validates the `X-Actor-Id` value; returns it trimmed. */
-function toActorId(actorId) {
+function toActorId(actorId, who = 'the analyst recording the claim') {
   const value = typeof actorId === 'string' ? actorId.trim() : '';
   if (!ACTOR_ID_PATTERN.test(value)) {
     throw new ConfigurationError(
-      'actorId (X-Actor-Id) is required: the analyst recording the claim, 1-64 characters of letters, digits and . _ @ + -',
+      `actorId (X-Actor-Id) is required: ${who}, 1-64 characters of letters, digits and . _ @ + -`,
     );
   }
   return value;

@@ -289,3 +289,148 @@ test('X-Actor-Id is not sent on other fraud calls', async () => {
   assert.equal(calls.find((c) => c.url.includes('/decision-logs')).headers['X-Actor-Id'], undefined);
 });
 
+
+const LIST_ID = '6c1f0e2a-8b4d-4f3e-9a7c-1d2e3f4a5b6c';
+const namedListView = (extra = {}) => ({
+  id: LIST_ID,
+  slug: 'vip_customers',
+  reference: '@list:vip_customers',
+  label: 'VIP customers',
+  description: null,
+  valueKind: 'customer_id',
+  personalData: false,
+  scope: 'merchant',
+  readOnly: false,
+  status: 'ACTIVE',
+  version: 1,
+  itemCount: 0,
+  ...extra,
+});
+
+test('namedLists.list reads the lists array and sends includeArchived only when true', async () => {
+  const { client, calls } = makeClient(() => jsonResponse(200, { success: true, data: { lists: [namedListView()] } }));
+  const lists = await client.fraud.namedLists.list();
+  assert.equal(lists[0].reference, '@list:vip_customers');
+  await client.fraud.namedLists.list({ includeArchived: true });
+  const urls = calls.filter((c) => c.url.includes('/named-lists')).map((c) => c.url);
+  assert.equal(urls[0], 'https://gw.example.com/api/v1/fraud/named-lists');
+  assert.equal(urls[1], 'https://gw.example.com/api/v1/fraud/named-lists?includeArchived=true');
+  assert.equal(calls.find((c) => c.url.includes('/named-lists')).headers['X-Actor-Id'], undefined);
+  await assert.rejects(() => client.fraud.namedLists.list({ merchantId: 'x' }), /merchantId/);
+});
+
+test('namedLists write calls use the documented method, path and X-Actor-Id', async () => {
+  const { client, calls } = makeClient((url, options) => {
+    if (url.endsWith('/items/remove')) {
+      return jsonResponse(200, { removed: 1, notFound: 0, invalid: 0, listVersion: 3, itemCount: 1 });
+    }
+    if (url.endsWith('/items')) {
+      return jsonResponse(201, {
+        dryRun: false, listVersion: 2, itemCount: 2, added: 2, duplicates: 0, invalid: 1,
+        rows: [
+          { index: 0, verdict: 'new', value: 'C-10045' },
+          { index: 1, verdict: 'new', value: 'C-10046' },
+          { index: 2, verdict: 'invalid', reason: 'invalid_value' },
+        ],
+      });
+    }
+    return jsonResponse(options.method === 'POST' ? 201 : 200, namedListView({ status: options.method === 'DELETE' ? 'ARCHIVED' : 'ACTIVE' }));
+  });
+  const opts = { actorId: 'ops.jane' };
+  const lists = client.fraud.namedLists;
+
+  const created = await lists.create({ slug: 'vip_customers', label: 'VIP customers', valueKind: 'customer_id' }, opts);
+  assert.equal(created.id, LIST_ID);
+  await lists.update(LIST_ID, { label: 'VIP' }, opts);
+  const archived = await lists.archive(LIST_ID, opts);
+  assert.equal(archived.status, 'ARCHIVED');
+  const added = await lists.addItems(LIST_ID, [
+    { value: 'C-10045', note: 'Corporate account' },
+    { value: 'C-10046', expiresAt: '2027-06-30T00:00:00+03:00' },
+    { value: '??' },
+  ], opts);
+  assert.equal(added.rows[2].verdict, 'invalid');
+  assert.equal(added.rows[2].reason, 'invalid_value');
+  const removed = await lists.removeItems(LIST_ID, { values: ['C-10046'] }, opts);
+  assert.equal(removed.removed, 1);
+
+  const sent = calls.filter((c) => c.url.includes('/named-lists'));
+  const base = 'https://gw.example.com/api/v1/fraud/named-lists';
+  assert.deepEqual(sent.map((c) => `${c.method} ${c.url}`), [
+    `POST ${base}`,
+    `PATCH ${base}/${LIST_ID}`,
+    `DELETE ${base}/${LIST_ID}`,
+    `POST ${base}/${LIST_ID}/items`,
+    `POST ${base}/${LIST_ID}/items/remove`,
+  ]);
+  for (const call of sent) assert.equal(call.headers['X-Actor-Id'], 'ops.jane');
+  assert.deepEqual(JSON.parse(sent[0].body), { slug: 'vip_customers', label: 'VIP customers', valueKind: 'customer_id' });
+  assert.deepEqual(JSON.parse(sent[1].body), { label: 'VIP' });
+  assert.equal(sent[2].body, null);
+  assert.equal(JSON.parse(sent[3].body).items.length, 3);
+  assert.equal('dryRun' in JSON.parse(sent[3].body), false);
+  assert.deepEqual(JSON.parse(sent[4].body), { values: ['C-10046'] });
+});
+
+test('namedLists.addItems sends dryRun and listItems sends the page query', async () => {
+  const { client, calls } = makeClient((url, options) => (options.method === 'GET'
+    ? jsonResponse(200, { list: namedListView(), items: [], total: 0, limit: 100, offset: 200 })
+    : jsonResponse(201, { dryRun: true, listVersion: 1, itemCount: 0, added: 1, duplicates: 0, invalid: 0, rows: [] })));
+  await client.fraud.namedLists.addItems(LIST_ID, [{ value: 'TR' }], { actorId: 'ops.jane', dryRun: true });
+  assert.equal(JSON.parse(calls.find((c) => c.url.endsWith('/items')).body).dryRun, true);
+  const page = await client.fraud.namedLists.listItems(LIST_ID, { limit: 100, offset: 200, search: 'a@b.co' });
+  assert.equal(page.offset, 200);
+  const get = calls.find((c) => c.url.includes('/items?'));
+  assert.equal(get.method, 'GET');
+  assert.equal(get.url, `https://gw.example.com/api/v1/fraud/named-lists/${LIST_ID}/items?limit=100&offset=200&search=a%40b.co`);
+  assert.equal(get.headers['X-Actor-Id'], undefined);
+});
+
+test('namedLists writes require a valid actorId before any request', async () => {
+  const { client, calls } = makeClient(() => jsonResponse(201, {}));
+  const lists = client.fraud.namedLists;
+  for (const actorId of [undefined, '', 'a:b', 'x'.repeat(65)]) {
+    await assert.rejects(() => lists.create({ slug: 'ab', label: 'A', valueKind: 'text' }, { actorId }), /X-Actor-Id/);
+    await assert.rejects(() => lists.archive(LIST_ID, { actorId }), /X-Actor-Id/);
+    await assert.rejects(() => lists.addItems(LIST_ID, [{ value: 'x' }], { actorId }), /X-Actor-Id/);
+  }
+  assert.equal(calls.filter((c) => c.url.includes('/named-lists')).length, 0);
+});
+
+test('namedLists validates the contract locally', async () => {
+  const { client, calls } = makeClient(() => jsonResponse(201, {}));
+  const lists = client.fraud.namedLists;
+  const opts = { actorId: 'ops.jane' };
+  const list = { slug: 'vip_customers', label: 'VIP', valueKind: 'customer_id' };
+  await assert.rejects(() => lists.create({ ...list, slug: 'VIP' }, opts), /slug/);
+  await assert.rejects(() => lists.create({ ...list, slug: '1ab' }, opts), /slug/);
+  await assert.rejects(() => lists.create({ ...list, valueKind: 'iban' }, opts), /valueKind/);
+  await assert.rejects(() => lists.create({ ...list, label: 'x'.repeat(121) }, opts), /label/);
+  await assert.rejects(() => lists.create({ ...list, merchantId: 'm' }, opts), /merchantId/);
+  await assert.rejects(() => lists.update(LIST_ID, {}, opts), /label/);
+  await assert.rejects(() => lists.update(LIST_ID, { valueKind: 'ip' }, opts), /valueKind/);
+  await assert.rejects(() => lists.update('not-a-uuid', { label: 'A' }, opts), /UUID/);
+  await assert.rejects(() => lists.addItems(LIST_ID, [], opts), /1 to 5000/);
+  const tooMany = Array.from({ length: 5001 }, (_, i) => ({ value: String(i) }));
+  await assert.rejects(() => lists.addItems(LIST_ID, tooMany, opts), /1 to 5000/);
+  await assert.rejects(() => lists.addItems(LIST_ID, [{ value: 'x', note: 'n'.repeat(201) }], opts), /note/);
+  await assert.rejects(() => lists.addItems(LIST_ID, [{ value: 'x', expiresAt: 'soon' }], opts), /expiresAt/);
+  await assert.rejects(() => lists.addItems(LIST_ID, [{ value: 'x', merchantId: 'm' }], opts), /merchantId/);
+  await assert.rejects(() => lists.removeItems(LIST_ID, {}, opts), /1 to 5000/);
+  await assert.rejects(() => lists.removeItems(LIST_ID, { itemIds: ['x'] }, opts), /UUID/);
+  await assert.rejects(() => lists.listItems(LIST_ID, { limit: 501 }), /limit/);
+  await assert.rejects(() => lists.listItems(LIST_ID, { offset: -1 }), /offset/);
+  assert.equal(calls.filter((c) => c.url.includes('/named-lists')).length, 0);
+});
+
+test('named list values match the gateway contract', () => {
+  const values = require('../src');
+  assert.equal(values.NAMED_LIST_VALUE_KINDS.length, 13);
+  assert.deepEqual(values.NAMED_LIST_PERSONAL_DATA_KINDS, ['email', 'phone', 'tc_number', 'card_fingerprint']);
+  assert.deepEqual(values.NAMED_LIST_ITEM_VERDICTS, ['new', 'duplicate_in_request', 'already_listed', 'invalid']);
+  assert.deepEqual(values.NAMED_LIST_ITEM_REASONS, ['invalid_value', 'note_too_long', 'invalid_expires_at']);
+  assert.equal(values.NAMED_LIST_LIMITS.listsPerMerchant, 200);
+  assert.equal(values.NAMED_LIST_LIMITS.itemsPerList, 100000);
+  assert.equal(values.NAMED_LIST_LIMITS.itemsPerCall, 5000);
+  assert.equal(values.NAMED_LIST_REFERENCE_PREFIX, '@list:');
+});
