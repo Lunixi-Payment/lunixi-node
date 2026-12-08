@@ -11,6 +11,7 @@ const {
   toRemoveItemsBody,
   toItemsQuery,
 } = require('./named-list-request');
+const historyImport = require('./history-import-request');
 
 const BASE = '/api/v1/fraud';
 
@@ -285,6 +286,189 @@ class FraudNamedListsClient {
   }
 }
 
+const IMPORT_ACTOR = 'the person in your organization running the import';
+
+/**
+ * History import: past events, outcome labels, list entries and declared
+ * customer profiles, uploaded in batches to a job (`/api/v1/fraud/history-imports`).
+ *
+ * Open a job, upload batches, then `seal()` it: counters are built from the
+ * imported history in the background. Imported rows are not billed and raise
+ * no alerts, cases, actions or webhooks. One active job per merchant.
+ *
+ * Writes need `actorId` (sent as `X-Actor-Id`, the person running the import)
+ * and the `fraud:override` permission; reads need `fraud:view_decisions`.
+ * A batch is identified by its kind and `batchSeq`: sending the same batch
+ * again returns the stored result (`replayed: true`) and writes nothing twice.
+ * Rows are checked by the server one by one: a bad row is rejected with a code
+ * (see `listRejections`), not the whole batch.
+ */
+class FraudHistoryImportsClient {
+  constructor(api) {
+    this.api = api;
+  }
+
+  /**
+   * Opens a job. `rangeFrom` is required and at most 13 months before
+   * `cutoverAt` (default: now). Timestamps need an explicit offset.
+   *
+   * @param {{rangeFrom: string, cutoverAt?: string, kinds?: string[], label?: string}} job
+   * @param {{actorId: string, idempotencyKey?: string}} options
+   */
+  async create(job, options = {}) {
+    const actorId = toActorId(options.actorId, IMPORT_ACTOR);
+    return unwrap(await this.api.request('POST', `${BASE}/history-imports`, historyImport.toCreateBody(job), {
+      actorId,
+      idempotencyKey: options.idempotencyKey || null,
+    }));
+  }
+
+  /** Job status, per-kind counters, imported time range and field coverage. */
+  async get(jobId) {
+    const id = historyImport.toJobId(jobId);
+    return unwrap(await this.api.request('GET', `${BASE}/history-imports/${id}`));
+  }
+
+  /**
+   * Your jobs, newest first: `{ items, hasMore, nextCursor, totalCount }`.
+   *
+   * @param {{limit?: number, cursor?: string, status?: string}} filters
+   */
+  async list(filters = {}) {
+    const query = historyImport.toListQuery(filters);
+    return toPage(await this.api.request('GET', `${BASE}/history-imports`, null, { query }));
+  }
+
+  /**
+   * Rejected rows of a job (your `eventId` / `ref` and a code; values are not
+   * stored): `{ items, hasMore, nextCursor, totalCount }`.
+   *
+   * @param {string} jobId
+   * @param {{limit?: number, cursor?: string}} filters
+   */
+  async listRejections(jobId, filters = {}) {
+    const id = historyImport.toJobId(jobId);
+    const query = historyImport.toRejectionsQuery(filters);
+    return toPage(await this.api.request('GET', `${BASE}/history-imports/${id}/rejections`, null, { query }));
+  }
+
+  /**
+   * Uploads up to 500 past events in the live event format. Events must be
+   * before the job's `cutoverAt` and not before `rangeFrom`.
+   *
+   * @param {string} jobId
+   * @param {number} batchSeq 1, 2, 3, … per kind
+   * @param {object[]} events
+   * @param {{actorId: string, idempotencyKey?: string}} options
+   */
+  async recordEvents(jobId, batchSeq, events, options = {}) {
+    return this._recordBatch('events', jobId, batchSeq, events, options);
+  }
+
+  /**
+   * Uploads up to 1,000 outcome labels (`fraud`, `legit`, `loss_non_fraud`),
+   * each bound to one of your events by `eventId` (or the `paymentId` of an
+   * imported event). Needs the `labels` kind on the job.
+   */
+  async recordLabels(jobId, batchSeq, labels, options = {}) {
+    return this._recordBatch('labels', jobId, batchSeq, labels, options);
+  }
+
+  /**
+   * Uploads up to 1,000 block / trusted list entries. They take effect on live
+   * decisions as soon as they are written. Needs the `list_entries` kind.
+   */
+  async recordListEntries(jobId, batchSeq, entries, options = {}) {
+    return this._recordBatch('list_entries', jobId, batchSeq, entries, options);
+  }
+
+  /**
+   * Uploads up to 1,000 declared customer profiles (monthly income and/or
+   * expected monthly volume as minor-unit strings). For each customer the
+   * latest `declaredAt` wins. Needs the `customer_profiles` kind.
+   */
+  async recordCustomerProfiles(jobId, batchSeq, profiles, options = {}) {
+    return this._recordBatch('customer_profiles', jobId, batchSeq, profiles, options);
+  }
+
+  /**
+   * Splits `rows` of one kind into batches of the largest allowed size and
+   * uploads them one after another, numbering them from `startBatchSeq`
+   * (default 1). To resume after an error, call again with the remaining rows
+   * and the next `batchSeq`; an already uploaded batch with the same content
+   * is returned as stored, not written twice.
+   *
+   * Returns the totals and every rejected row with its `batchSeq`.
+   *
+   * @param {string} jobId
+   * @param {'events'|'labels'|'list_entries'|'customer_profiles'} kind
+   * @param {object[]} rows
+   * @param {{actorId: string, startBatchSeq?: number}} options
+   */
+  async upload(jobId, kind, rows, options = {}) {
+    const spec = historyImport.BATCH_KINDS[kind];
+    if (!spec) throw new ConfigurationError('kind must be one of: events, labels, list_entries, customer_profiles.');
+    if (!Array.isArray(rows) || rows.length === 0) throw new ConfigurationError('rows must be a non-empty array.');
+    const actorId = toActorId(options.actorId, IMPORT_ACTOR);
+    let batchSeq = historyImport.toBatchSeq(options.startBatchSeq ?? 1);
+    const summary = { batches: 0, lastBatchSeq: null, received: 0, inserted: 0, deduplicated: 0, rejected: 0, rejections: [] };
+    for (let offset = 0; offset < rows.length; offset += spec.max) {
+      const result = await this._recordBatch(kind, jobId, batchSeq, rows.slice(offset, offset + spec.max), { actorId });
+      summary.batches += 1;
+      summary.lastBatchSeq = batchSeq;
+      for (const key of ['received', 'inserted', 'deduplicated', 'rejected']) {
+        summary[key] += typeof result?.[key] === 'number' ? result[key] : 0;
+      }
+      for (const rejection of Array.isArray(result?.rejections) ? result.rejections : []) {
+        summary.rejections.push({ ...rejection, batchSeq });
+      }
+      batchSeq += 1;
+    }
+    return summary;
+  }
+
+  /** Marks the upload as finished; counters are built in the background. */
+  async seal(jobId, options = {}) {
+    return this._jobAction(jobId, 'seal', options);
+  }
+
+  /** Stops an open job. Imported rows are kept; use `rollback()` to remove them. */
+  async cancel(jobId, options = {}) {
+    return this._jobAction(jobId, 'cancel', options);
+  }
+
+  /**
+   * Removes the rows written by this job (live data is never touched).
+   * Allowed before counters are built. Large jobs are removed in parts: call
+   * again while the result's `completed` is false.
+   */
+  async rollback(jobId, options = {}) {
+    return this._jobAction(jobId, 'rollback', options);
+  }
+
+  /** Queues a failed job again; building continues from the last completed step. */
+  async retryRebuild(jobId, options = {}) {
+    return this._jobAction(jobId, 'retry-rebuild', options);
+  }
+
+  async _recordBatch(kind, jobId, batchSeq, rows, options) {
+    const id = historyImport.toJobId(jobId);
+    const actorId = toActorId(options?.actorId, IMPORT_ACTOR);
+    const body = historyImport.toBatchBody(kind, batchSeq, rows);
+    const path = historyImport.BATCH_KINDS[kind].path;
+    return unwrap(await this.api.request('POST', `${BASE}/history-imports/${id}/${path}`, body, {
+      actorId,
+      idempotencyKey: options?.idempotencyKey || null,
+    }));
+  }
+
+  async _jobAction(jobId, action, options) {
+    const id = historyImport.toJobId(jobId);
+    const actorId = toActorId(options?.actorId, IMPORT_ACTOR);
+    return unwrap(await this.api.request('POST', `${BASE}/history-imports/${id}/${action}`, null, { actorId }));
+  }
+}
+
 class FraudClient {
   constructor(api) {
     this.api = api;
@@ -292,6 +476,7 @@ class FraudClient {
     this.decisions = new FraudDecisionsClient(api);
     this.ukClaims = new FraudUkClaimsClient(api);
     this.namedLists = new FraudNamedListsClient(api);
+    this.historyImports = new FraudHistoryImportsClient(api);
   }
 
   /**
@@ -312,4 +497,5 @@ module.exports = {
   FraudDecisionsClient,
   FraudUkClaimsClient,
   FraudNamedListsClient,
+  FraudHistoryImportsClient,
 };

@@ -7,7 +7,8 @@
  * rejected with 400 — the gateway runs `forbidNonWhitelisted`, so an invented
  * value never reaches the engine.
  *
- * Source of truth: `libs/proto/src/fraud-taxonomy.ts` +
+ * Source of truth: `libs/proto/src/fraud-taxonomy.ts`,
+ * `libs/proto/src/fraud-card-present-taxonomy.ts` +
  * `apps/api-gateway/src/fraud/dtos/evaluate-fraud-decision.dto.ts`.
  */
 
@@ -17,10 +18,14 @@
  * `lunixi_checkout` and `wallet` are NOT declarable: they come only from
  * Lunixi's own services, and declaring one from outside would be a way to
  * trigger flows bound to a platform channel (→ 400).
+ *
+ * `card_present` is a physical POS transaction; its terminal and card-reading
+ * details travel in `pointOfSale` (see `card-present-values.js`).
  */
 const CHANNELS = Object.freeze({
   MERCHANT_FORM: 'merchant_form',
   STANDALONE_API: 'standalone_api',
+  CARD_PRESENT: 'card_present',
 });
 
 /** Decision surface inside a channel. */
@@ -56,6 +61,19 @@ const OPERATION_KINDS = Object.freeze({
   BANK_TRANSFER_TOPUP: 'bank_transfer_topup',
   OUTBOUND_TRANSFER: 'outbound_transfer',
   INBOUND_TRANSFER: 'inbound_transfer',
+  // Card-present (physical POS).
+  /** Sale at the terminal. */
+  POS_SALE: 'pos_sale',
+  /** Pre-authorization opened at the terminal. */
+  POS_PREAUTH: 'pos_preauth',
+  /** Pre-authorization close (final capture). */
+  POS_PREAUTH_CLOSE: 'pos_preauth_close',
+  /** Void before end of day (the money movement is reversed). */
+  POS_VOID: 'pos_void',
+  /** Refund tied to a sale. */
+  POS_REFUND: 'pos_refund',
+  /** Refund not tied to any sale. */
+  POS_UNMATCHED_REFUND: 'pos_unmatched_refund',
 });
 
 /** Authentication mode (requested and applied travel in separate fields). */

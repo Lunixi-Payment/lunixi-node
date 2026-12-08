@@ -43,7 +43,7 @@ test('client.identity is an IdentityClient; routes are bearer-only', () => {
   assert.ok(identity instanceof IdentityClient);
   for (const [name, route] of Object.entries(IDENTITY_ROUTES)) {
     assert.equal(route.stepUp, false, name);
-    assert.match(route.path, /^\/api\/v1\/identity\/(?:live-sessions|agents|agent-mandates)(?:\/|$)/, name);
+    assert.match(route.path, /^\/api\/v1\/identity\/(?:live-sessions|agents|agent-mandates|agent-confirmation-keys)(?:\/|$)/, name);
     assert.equal(route.idempotencyKey, 'none', name);
   }
 });

@@ -1033,11 +1033,14 @@ const evidence = await client.identity.agents.verify({
 - Only an HTTP message signature is accepted as proof (`agentProof.botTrust`
   is refused before sending). An agent that cannot be verified is an answer
   (`verification_failed` or `none`), not an error.
-- The signature covers the request line and host, not the body: the amount
-  comes from your own code and is checked against the mandate.
-  Ed25519 signatures over `@method`, `@authority`, `@path`, `@query`,
-  `@target-uri`, `@scheme` and `signature-agent` can be verified; a signature
-  over other components (for example `content-digest`) is reported as failed.
+- Ed25519 signatures over `@method`, `@authority`, `@path`, `@query`,
+  `@target-uri`, `@scheme`, `signature-agent` and `content-digest` can be
+  verified. When the signature covers `content-digest`, forward the request's
+  `Content-Digest` header as `httpSignature.contentDigest` and the digest of
+  the body you received as `httpSignature.bodyDigest` (`contentDigest(body)`);
+  the body itself is never sent. `bodyBound: true` in the answer says the body
+  you received is the one the agent signed. Without it, the amount still comes
+  from your own code and is checked against the mandate.
 - `authority` must be one of the allowed origins of your active publishable
   key for identity; otherwise the signature is reported as failed.
 - `consume: true` debits the mandate only for a verified agent, with
@@ -1050,55 +1053,425 @@ const evidence = await client.identity.agents.verify({
   (`proof.verifiable: true`, `documentVerifiable: true`). Otherwise
   `verifiable: false` and no signed copy comes back.
 - Mandates: `agentMandates.get(id)`, `list({ status, limit, cursor })`,
-  `iterate()`, `revoke(id, { reason })`. A mandate that is not yours throws
-  `ApiError` with code `identity.agent_mandate.not_found`.
+  `iterate()`, `revoke(id, { reason })`. A mandate that is not yours answers
+  HTTP 404 and throws `ApiError` with code `identity.agent_mandate.not_found`.
 
-`withAgentGuard(handler, options)` puts this in front of an MCP tool handler
+#### Action scope and two-step reservation
+
+A mandate can name what the agent may do (`actions`, codes of the action
+catalog such as `transfer.fast` or your own `custom:<name>`), which tools it
+may call (`tools`), on which host (`audience`), how much per time window
+(`velocity`) and above which amount the user must confirm
+(`confirmationAbove`). A mandate without these fields behaves as before.
+
+With `reserve: true`, `agents.verify` holds the amount instead of debiting it.
+Run your tool, then confirm the hold with `commitReservation`, or give it back
+with `releaseReservation` when the tool failed or your own rule refused. A hold
+that is neither confirmed nor released is given back when it expires.
+
+```js
+const { argumentsDigest, IDENTITY_AGENT_ACTIONS } = require('@lunixi/node-sdk');
+
+const mandate = await client.identity.agentMandates.create({
+  subject: { type: 'account', id: 'customer-001' },
+  agent: { issuerId: 'agent.example' },
+  limits: { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY' },
+  validUntil: '2027-01-08T00:00:00Z',
+  actions: [
+    { code: 'transfer.fast', limits: { perTransactionMax: '25000', allowList: { recipientRefs: ['TR000000000000000000000001'] } } },
+    { code: 'account.transactions_read', limits: { dataScope: { lookbackDays: 90 } } },
+  ],
+  tools: ['create_transfer', 'read_transactions'],
+  velocity: [{ windowSeconds: 86400, maxAmount: '100000', maxCount: 10 }],
+  confirmationAbove: '20000',
+});
+
+// Per tool call: bind the hold to the exact arguments.
+const args = { amount: '12500', currency: 'TRY', recipient: 'TR000000000000000000000001' };
+const digest = argumentsDigest(args);                       // "sha256:…"
+const evidence = await client.identity.agents.verify({
+  agentProof: { httpSignature }, surface: 'mcp', idempotencyKey: 'transfer-001-verify',
+  mandateId: mandate.id, amount: args.amount, currency: args.currency, subjectRef: 'customer-001',
+  action: 'transfer.fast', argumentsDigest: digest,
+  context: { toolName: 'create_transfer', recipientRef: args.recipient },
+  reserve: true, reserveTtlSeconds: 120,
+});
+const hold = evidence.mandateReservation;                   // { performed, outcome, reservationId, expiresAt, … }
+// `performed` only says the mandate was asked: the amount is held when `outcome` is 'allowed'.
+const held = hold?.performed === true && hold.outcome === 'allowed';
+
+// Your own rule decides; the evidence never starts or stops a payment.
+if (held && myRuleAllows(evidence)) {
+  try {
+    await createTransfer(args);
+    await client.identity.agents.commitReservation(hold.reservationId,
+      { amount: args.amount, argumentsDigest: digest, idempotencyKey: 'transfer-001-commit' });
+  } catch (error) {
+    await client.identity.agents.releaseReservation(hold.reservationId, { idempotencyKey: 'transfer-001-release' });
+    throw error;
+  }
+} else if (held) {
+  await client.identity.agents.releaseReservation(hold.reservationId, { idempotencyKey: 'transfer-001-release' });
+}
+```
+
+- `reserve` and `consume` cannot be sent together; `reserveTtlSeconds`
+  (10-900, default 300) only with `reserve: true`.
+- `amount` is not needed with `mandateId` when `action` is given (an action
+  that moves no money, such as `account.balance_read`). `context` also accepts
+  `accountRef`, `lookbackDays` (0-3660), `instrumentRef` and `institutionRef`
+  for actions limited by data scope or by an allow-list.
+- `commitReservation` needs the same `amount` and `argumentsDigest` as the
+  hold. A hold that can no longer be confirmed or released is an answer
+  (`applied: false` with `outcome`: `reservation_expired`,
+  `reservation_released`, `reservation_committed`, `amount_mismatch`,
+  `arguments_mismatch`), not an error. A reservation that is not found answers
+  HTTP 404 (`identity.agent_mandate.reservation_not_found`).
+- `argumentsDigest(value)` is SHA-256 over canonical JSON (RFC 8785) of the
+  value. Numbers must be whole and within ±9007199254740991 (`1.0` and `1`
+  are the same number): pass amounts and decimals as strings, a fraction
+  throws `ConfigurationError`.
+- `IDENTITY_AGENT_ACTIONS` lists the 70 action codes of catalog version
+  `IDENTITY_AGENT_ACTION_CATALOG_VERSION` (1), grouped by
+  `IDENTITY_AGENT_ACTION_FAMILIES`. Codes outside the list are accepted; give
+  their `attributes` (`nature`, `limitForms`, `risk`, `reversible`) in the
+  mandate, otherwise the most cautious ones apply.
+
+#### Request body bound to the signature
+
+```js
+const { contentDigest } = require('@lunixi/node-sdk');
+
+// rawBody: the request body exactly as received (string or Buffer), before parsing.
+const evidence = await client.identity.agents.verify({
+  agentProof: { httpSignature: {
+    signature, signatureInput, signatureAgent, method: 'POST', authority: 'shop.example.com', path: '/mcp',
+    contentDigest: req.headers['content-digest'],          // the header, as received
+    bodyDigest: contentDigest(rawBody),                    // "sha-256=:…:"
+  } },
+  surface: 'mcp',
+  idempotencyKey: 'order-42-attempt-1',
+});
+// evidence.bodyBound: true when the agent's signature covers this exact body.
+```
+
+`contentDigest(body)` hashes a string as UTF-8 and bytes as they are
+(`sha-256` by default, `sha-512` as a second argument); anything else throws
+`ConfigurationError`. When the body does not match, `agent.reasonCodes` carries
+one of `IDENTITY_AGENT_CONTENT_DIGEST_REASON_CODES`.
+
+#### User confirmation with a passkey
+
+A mandate can ask for the user's own confirmation (`actions[].requiresConfirmation`,
+`confirmationAbove`). The user confirms with a passkey on your domain; Lunixi
+verifies the assertion against the public key you registered.
+
+```js
+// 1. Once per passkey: after the user created a passkey on your page, register its public key.
+await client.identity.agentConfirmationKeys.register({
+  subject: { type: 'account', id: 'customer-001' },
+  credentialId,                     // the passkey's rawId, base64url
+  publicKey,                        // its public JWK, e.g. { kty: 'EC', crv: 'P-256', x, y }
+  algorithm: 'ES256',               // ES256 | RS256 | EdDSA
+  rpId: 'shop.example.com',         // one of your registered domains
+});
+
+// 2. A hold that needs the user's confirmation: ask for a single-use challenge (5 minutes).
+const { challengeId, challenge } = await client.identity.agents.createReservationConfirmationChallenge(reservationId);
+
+// 3. Your page runs the passkey prompt with `challenge` and sends back the assertion:
+//    navigator.credentials.get({ publicKey: { challenge: base64urlDecode(challenge), rpId: 'shop.example.com', userVerification: 'required' } })
+
+// 4. Confirm the hold with the assertion BEFORE your tool runs. The hold stays open.
+const agents = client.identity.agents;
+const confirmed = await agents.confirmReservation(reservationId, {
+  idempotencyKey: 'transfer-001-confirm',
+  confirmation: {
+    type: 'webauthn', challengeId,
+    credentialId: assertion.rawId, clientDataJSON: assertion.clientDataJSON,
+    authenticatorData: assertion.authenticatorData, signature: assertion.signature,   // base64url
+  },
+});
+if (confirmed.outcome !== 'confirmed') {            // 'confirmation_invalid' (confirmed.confirmationReason), 'reservation_expired', …
+  await agents.releaseReservation(reservationId, { idempotencyKey: 'transfer-001-release' });
+  return;
+}
+
+// 5. Your tool, then commit (no assertion needed any more); release when the tool fails: the amount comes back.
+try {
+  await createTransfer(args);
+} catch (error) {
+  await agents.releaseReservation(reservationId, { idempotencyKey: 'transfer-001-release' });
+  throw error;
+}
+await agents.commitReservation(reservationId, { amount: '12500', argumentsDigest: digest, idempotencyKey: 'transfer-001-commit' });
+```
+
+- The challenge is bound to the hold (amount, currency, action and arguments
+  digest). `confirmReservation` answers `confirmed` (`userConfirmed: true`; a
+  hold confirmed before answers `confirmed` with `applied: false`),
+  `confirmation_invalid` with `confirmationReason`
+  (`IDENTITY_AGENT_CONFIRMATION_REASON_CODES`), `reservation_expired`,
+  `reservation_committed` or `reservation_released`; the hold stays open and
+  can still be released. Every step answer (confirm, commit, release) carries
+  `userConfirmed`.
+- A commit of a hold that asks for confirmation and was not confirmed answers
+  `confirmation_required` and the hold stays open; `commitReservation` also
+  still accepts `confirmation` directly (verified at commit, after your tool
+  ran). A one-step debit (`consume: true`) of such a mandate is refused with
+  `confirmation_required`: hold, confirm, run your tool, then commit.
+- `evidence.agent.mandate.userConfirmed` is true when the mandate itself was
+  confirmed with a passkey when it was created.
+- A mandate can be confirmed when it is created:
+  `agentMandates.createConfirmationChallenge(body)` with the exact body you are
+  about to send, then `agentMandates.create({ ...body, confirmation })`. A
+  confirmation that is not accepted throws `ApiError` 400
+  `identity.agent_mandate.confirmation_invalid` (`details.reason`) and no
+  mandate is created. The mandate then reads `userConfirmation: { method:
+  'passkey', confirmed: true, confirmedAt, credentialIdHash }`.
+- `agentConfirmationKeys.list({ subject, status, limit, cursor })` (the customer
+  id travels in the body, never in the URL) and `revoke(keyId)`. Lunixi does
+  not check attestation; customer and credential ids are stored as keyed hashes.
+- `agentMandates.listReservations(mandateId, { status, limit, cursor })` lists
+  the holds of a mandate with their state.
+- A mandate limited to one agent actor (`agent.actorId`) refuses a call that
+  does not present that actor (`agent_mismatch`). After a customer's data is
+  erased, a mandate's `subject.hash` is null and `subjectErasedAt` is set.
+
+#### Agent policy and verification records
+
+If you chose an agent policy in the panel (`strict`, `balanced` or `observe`),
+`agents.verify` answers `recommendation`: `{ decision: 'allow' | 'deny' |
+'require_confirmation', reasonCodes, policy, policyVersion }` (under `observe`
+the decision is always `allow` and `wouldDecide` says what `strict` would
+recommend). It is advice about this agent call: it never starts or stops a
+payment, it is not a fraud decision, and Lunixi does not act on it (a hold made
+by the call stays held until you commit or release it). Your own rule decides.
+
+```js
+const { policy } = await client.identity.agents.getPolicy();      // null when none was chosen; read only
+const page = await client.identity.agents.listVerifications({ recommendation: 'deny', createdFrom: '2026-12-01T00:00:00Z', limit: 50 });
+const record = await client.identity.agents.getVerification(page.items[0].verificationId);
+```
+
+`listVerifications` filters: `classification`, `mandateId`, `action`,
+`recommendation`, `createdFrom`, `createdTo` (inclusive), `limit` (1-100),
+`cursor`. A record holds ids, the classification, reason codes and the
+mandate, hold and recommendation outcomes, never signature headers or customer
+references. A record that is not yours throws `ApiError` 404
+`identity.agent_verification.not_found`.
+
+#### Agent guard (`guardAgentTool`)
+
+`guardAgentTool(handler, options)` puts verification, the mandate hold and a
+policy in front of a tool handler of your MCP server (or an API operation),
 without depending on an MCP library:
 
 ```js
-const { withAgentGuard, AgentGuardDecision, streamableHttpProofExtractor } = require('@lunixi/node-sdk');
+const { guardAgentTool, extendAgentToolMapping, walletTransferToolMapping } = require('@lunixi/node-sdk');
 
-const startPaymentTool = withAgentGuard(async (args, callContext, { idempotencyKey }) => {
-  return yourStartPayment({ ...args, idempotencyKey });      // runs only when your policy allows
+const sendMoney = guardAgentTool(async (args, callContext, guard) => {
+  return client.wallet.transfers.initiateW2W(args, guard.idempotencyKey);  // runs only when allowed
 }, {
   identity: client,
-  toolName: 'start_payment',
-  extractProof: streamableHttpProofExtractor({ authority: 'shop.example.com' }),
-  callId: (callContext, args) => `${callContext.customerId}:${args.orderReference}`,
-  resolveMandate: (callContext, args) => ({ mandateId: args.mandateId, amount: args.amount, currency: 'TRY', subjectRef: callContext.customerId, consume: true }),
-  policy: (evidence) => evidence.verification?.agent.classification === 'verified_agent'
-    && evidence.verification.agent.mandate.status === 'valid'
-    ? AgentGuardDecision.allow()
-    : AgentGuardDecision.deny('agent_not_allowed'),
+  mapping: extendAgentToolMapping(walletTransferToolMapping, {
+    toolName: 'send_money',
+    subjectRef: (args, callContext) => callContext.customerId,              // from your own session
+    mandateId: (args, callContext) => callContext.mandateId,
+  }),
+  policy: 'strict',                                                         // required: strict | balanced | observe | (ctx) => decision
+  requestId: (callContext, args) => `${callContext.customerId}:${args.transferReference}`,
 });
+// In your MCP server: sendMoney(args, { request, customerId, mandateId })
 ```
 
-- **There is no default rule.** Without `policy` the guard is not created.
-  The policy returns `allow()`, `deny(reason)` or `requireConfirmation(reason)`;
-  anything but allow throws `AgentGuardRejectedError` (`outcome`, `reason`),
-  or returns what `onReject` returns (for example an MCP result with
-  `isError: true`).
-- **`onVerifyError` defaults to `'deny'`.** When the verification call fails
-  (network, timeout, 5xx, 429, a request still in progress) the call is denied.
-  With `'allow'` your policy still runs, with `evidence.verification: null`.
-  A rejected request (400, 409 conflict, 401/403) is always denied.
-- The idempotency key is `agk_` + SHA-256 of the tool name, your call id and
-  the arguments (keys sorted): a retried call sends the same key, so the
-  mandate is not debited twice. MCP gives no stable call id (a retry can carry
-  a new JSON-RPC id), so `callId` comes from your data. Reuse the key for the
-  payment you start.
-- With `consume: true` the mandate is debited during verification, before
-  your policy runs; a later deny does not give it back. Ask for the debit only
-  where your policy can allow.
-- **stdio:** a stdio tool call has no HTTP headers. `stdioProofExtractor()`
-  sends no proof, so the agent cannot be verified and the mandate is only
-  read, never debited. What the client says about itself in the message is
-  not proof. Decide in your policy what an unverified stdio call may do.
-- The guard writes nothing to logs and keeps signature headers, mandates and
-  tool arguments out of error messages.
+Per call: the arguments are read through the mapping → `agents.verify` with
+`reserve: true`, the `action`, `argumentsDigest(args)` and a deterministic
+idempotency key → the policy → on deny the hold is released and the call is
+refused; on allow the handler runs, then the hold is committed with the same
+amount and digest; if the handler throws, the hold is released and the error
+is rethrown unchanged.
+
+- **Tool mappings** describe the tool: `action` (`IDENTITY_AGENT_ACTIONS` or
+  `custom:<name>`), `kind` (stated by you: `money_movement`, `commitment`,
+  `setting_change`, `data_read`) and where to read `amount`, `currency`,
+  `recipientRef`, `accountRef`, `instrumentRef`, `institutionRef`,
+  `lookbackDays`, `subjectRef` and `mandateId` (a dotted path or a function
+  `(args, callContext) => value`). `amountFormat: 'decimal'` converts a decimal
+  string exactly with the currency's exponent (`"125.50"` TRY → `"12550"`);
+  a fraction the currency cannot hold, a JSON number or zero refuses the call
+  with `arguments_invalid` (the error names the field, never the value).
+- **Ready mappings** (argument names of the SDK method): `paymentToolMapping`
+  (`payments.createIntent`), `walletPaymentToolMapping` (`wallet.payments.request`),
+  `walletTransferToolMapping` (`wallet.transfers.initiateW2W`),
+  `walletIbanPayoutToolMapping` (`wallet.transfers.initiateW2Iban`),
+  `walletTopUpToolMapping` (`wallet.topups.startCard`), `refundToolMapping`
+  (`payments.refund`; your tool also carries `currency`). **Templates** for
+  banking tools, where you give your own argument names:
+  `bankTransferToolTemplate`, `cardSettingToolTemplate`, `loanToolTemplate`,
+  `investmentOrderToolTemplate`, `accountReadToolTemplate`. Your own:
+  `defineAgentToolMapping`, `extendAgentToolMapping`.
+- **Policies.** There is no default; a guard without `policy` is not created.
+  `strict`: deny an agent that is not verified, a missing or not-found
+  mandate, a mandate that does not cover the call (any limit, scope or
+  velocity reason code) and a hold that was not made; require confirmation
+  when the mandate asks for it; otherwise allow. `balanced`: as strict for
+  `money_movement`, `commitment` and `setting_change`; for `data_read` a
+  verified agent without a mandate is allowed, an agent whose proof failed
+  or that sent no proof is denied (a named mandate still applies). A catalog
+  action of a more cautious nature than the kind you stated is treated as
+  that nature. `observe`: always allow and report what strict would have
+  decided (`observed` in the audit event). Policies are plain functions
+  (`strictAgentPolicy`, `balancedAgentPolicy`, `observeAgentPolicy`): wrap one
+  to tighten it.
+- **Confirmation.** On `require_confirmation`, `onConfirmationRequired(ctx)` is
+  called with `ctx.reservationId`: ask
+  `client.identity.agents.createReservationConfirmationChallenge(ctx.reservationId)`,
+  have your user confirm with their passkey, and return the assertion (or
+  null to refuse). The guard sends it with `agents.confirmReservation`
+  **before** the handler runs; the handler runs only when the answer is
+  `confirmed` (`guard.confirmed: true`). The hold is then committed without an
+  assertion after the handler succeeded, or released when it throws (the amount
+  comes back). `confirmation_invalid` refuses the call with
+  `require_confirmation`; a confirm that cannot be completed after the retries
+  (`commitAttempts`) refuses it with `deny` / `confirmation_unsettled`; in both
+  cases the hold is released. Without a hook, without a confirmation, or when
+  no hold was made (no mandate), the hold is released and the call is refused
+  with `confirmation_required`. Audit events `confirmed` / `confirm_failed`
+  report the step.
+- **Recommendation.** `ctx.recommendation` gives your own policy the server's
+  recommendation (read only; null when you chose no agent policy in the
+  panel). The ready policies decide by their own tables.
+- **Request body.** `streamableHttpProofExtractor({ rawBody: (callContext) =>
+  rawBody })` forwards the request's `Content-Digest` header and the digest of
+  the raw body, so a signature that covers the body can be checked.
+- **Failures.** Verification unavailable (network, timeout, 5xx, 429, or an
+  error raised before the request reached Lunixi): fail closed
+  (`verify_unavailable`); `failOpenFor: ['data_read']` is the only
+  opt-in. A rejected request is `verify_rejected`. When the commit fails after
+  the handler succeeded, the handler's result is returned and never re-run;
+  the commit is retried with the same key (`commitAttempts`, default 3, only
+  for transient errors) and then reported as `commit_failed`. A release that
+  fails is reported as `release_failed` and never hides the original outcome;
+  an open hold is given back when it expires (`reserveTtlSeconds`).
+- **Idempotency.** `requestId(callContext, args)` must be the same for a retry
+  of the same call. Keys come from the tool name, the request id and the
+  arguments digest (`agentGuardCallKeys`); reuse `guard.idempotencyKey` for
+  what your tool starts.
+- **Audit.** `onAudit(event)` receives `decision`, `confirmed`, `confirm_failed`, `committed`, `commit_failed`,
+  `released` and `release_failed` events with ids, the decision, reason codes
+  and timings, never argument values, references or signature headers.
+- **Core.** `createAgentGate(options).begin(args, callContext)` performs the
+  verify, hold and policy steps and returns a handle with `commit()` and
+  `release(cause)`, for frameworks the wrapper does not fit.
+- **stdio:** no HTTP headers, so `stdioProofExtractor()` sends no proof, the
+  agent cannot be verified and nothing is held; strict and balanced deny.
+
+`withAgentGuard` (version 1) keeps working unchanged but is deprecated: it
+can debit the mandate before your rule runs (`consume: true`), and a later
+deny or a failing tool does not give the amount back. Use `guardAgentTool`.
 
 See `samples/11-agent-guard` and [the Turkish guide](docs/agent-guard.tr.md).
+
+#### Agent MCP gate (`lunixi-agent-gate`)
+
+`guardAgentTool` guards the tool handlers you write. When the MCP server is
+not yours (for example a payment provider's MCP server), run the agent gate
+in front of it: a small proxy that checks every tool call before it reaches
+that server.
+
+```
+agent ──HTTPS──▶ your TLS endpoint ──▶ lunixi-agent-gate ──▶ upstream MCP server (HTTP or stdio)
+                                              │
+                                              └──▶ Lunixi: agents.verify (hold) → commit / release
+```
+
+```sh
+lunixi-agent-gate --check --config agent-gate.json   # validate, print the tool table, do not start
+LUNIXI_KEY_ID=… LUNIXI_PRIVATE_KEY_PATH=… PAYMENT_MCP_AUTHORIZATION=… \
+  lunixi-agent-gate --config agent-gate.json
+```
+
+An example configuration for an external payment MCP server is in
+`src/agent-mcp-gate/examples/payment-mcp-gate.json`; its tool names
+(`create_payment`, `create_refund`, `get_balance`) and argument names are
+placeholders: take the real ones from your provider's current documentation.
+
+Per `tools/call`: the tool's mapping → `createAgentGate().begin()` with the
+incoming request's signature headers, method and path and the configured
+`publicAuthority` → refused: answered with a tool result `isError: true`
+carrying `_meta["com.lunixi/agent-gate"] = { outcome, reasonCodes }`, never
+forwarded, the hold released → allowed: the original call is forwarded; a
+successful result commits the hold, a JSON-RPC error, a result with
+`isError: true` or a 4xx from the upstream releases it; a timeout, a broken
+connection or a 5xx after forwarding is an **unknown outcome**: the hold is
+neither committed nor released (it expires), the call is not retried, the
+agent gets JSON-RPC error `-32603` with `data.reasonCodes: ["outcome_unknown"]`
+and the log line is `tool_call_outcome_unknown`.
+
+| Field | Meaning |
+|---|---|
+| `listen` | `{ host: "127.0.0.1", port, path: "/mcp" }`; `port` required. |
+| `publicAuthority` | Required. The host (and port) agents address and sign; a list when there are several. |
+| `trustedProxy` | `{ addresses: [ip…], hostHeader: "x-forwarded-host" }`. Only then is a forwarded host used (when it is one of `publicAuthority`). |
+| `allowedOrigins` | Origins allowed in an `Origin` header; any other is answered 403. |
+| `upstream` | `{ type: "http", url, headers: { name: { fromEnv: "VAR" } } }` or `{ type: "stdio", command, args, cwd, env: { NAME: { fromEnv: "VAR" } }, inheritEnv, stderr }`. Values are never written in the file. Plain `http://` only to this machine (or `allowPlainHttp: true`). |
+| `policy` | Required: `strict`, `balanced`, `observe` (a function in a `.js` configuration). |
+| `tools` | Required. Tool name → mapping (`action`, `kind`, `amount`, `amountFormat`, `currency`, `recipientRef`, `accountRef`, `instrumentRef`, `institutionRef`, `lookbackDays`, `productContext`; argument paths). Unlisted tools are refused. A tool passes without a mandate only with `kind: "data_read"` and a policy that allows it (`balanced`: a verified agent). |
+| `customer` | Where `subjectRef` and `mandateId` come from: `{ header }`, `{ argument }`, `{ meta }` (a `_meta` key), a list (first found wins). Default headers `lunixi-subject-ref`, `lunixi-mandate-id`. |
+| `requestId` | `{ header }`, `{ argument }` or `{ meta }`: the same value for a retry of the same call. Without it: session id + JSON-RPC id when the client has a session, otherwise a fresh value per call (a retry is then a new call with a new hold). |
+| `failOpenFor` | `[]` or `["data_read"]`. |
+| `reserveTtlSeconds` | 10–900 (server default 300); must cover `timeouts.toolCallMs` + `timeouts.verifyMs`. |
+| `filterToolsList` | Default `true`: `tools/list` shows mapped tools only. |
+| `forwardRequestHeaders`, `forwardResponseHeaders` | Extra header names passed through (default: MCP headers only; the agent's `Authorization`, cookies and signature headers are not forwarded). |
+| `timeouts` | `headersMs`, `requestMs`, `keepAliveMs` (agent side), `upstreamHeadersMs`, `toolCallMs`, `verifyMs`, `shutdownMs`. |
+| `limits` | `maxBodyBytes` (1 MiB), `maxHeaderBytes` (16 KiB), `maxResultBytes` (8 MiB, buffered tool results and events). |
+
+- **Customer and mandate** values come from the agent. They are inputs to
+  verification, not facts: the gate sends only the signature headers and the
+  request's method, authority, path and query for verification, so these
+  headers and `_meta` fields are **not covered by the agent's signature** (a
+  signature that also covers them is reported as failed). The mandate check on
+  the server ties the mandate to the verified agent.
+- **Request body**: when the agent's request carries a `Content-Digest`
+  header, the gate forwards it with the digest of the body it received
+  (`bodyDigest`); the body itself is not sent. When the agent's signature
+  covers `content-digest`, the tool arguments are then bound to the signature
+  (`bodyBound` in the verification).
+- **Signed authority**: `publicAuthority`; the request's `Host` only when it
+  is in that list; a forwarded host only from `trustedProxy` addresses.
+- **Duplicates**: a call whose verification is a replay of an earlier one
+  (same request id and arguments) is refused with `duplicate_call` instead of
+  being forwarded a second time.
+- **Other refusals**: `tool_not_mapped` (JSON-RPC `-32602`), `request_id_missing`,
+  `request_id_invalid`, `task_augmentation_not_supported`, `gate_error`
+  (`AgentMcpGateReasonCode`). `require_confirmation` is refused with
+  `confirmation_required`: the gate cannot ask the user.
+- **Transport**: MCP revision 2026-07-28. Session headers, GET streams and
+  DELETE (2025-06-18, 2025-11-25) pass through to an HTTP upstream. JSON-RPC
+  batches are refused (400), so is a message that repeats a member name. With
+  a stdio upstream: one process serves every agent (ids are mapped per
+  request; a legacy `initialize` is sent once and its result reused), its
+  notifications and its own requests are not relayed, `subscriptions/listen`
+  and GET are not available, and there is no restart: when the process
+  exits, the gate exits with code 3.
+- **Operations**: no TLS in the gate (run it behind your TLS endpoint; it
+  binds to 127.0.0.1 by default). One JSON line per tool call on stdout
+  (tool, decision, reason codes, call key, verification and reservation ids,
+  timings), never argument values, references, session ids or credentials.
+  Lunixi credentials come from `LUNIXI_KEY_ID`, `LUNIXI_PRIVATE_KEY_PATH` (or
+  `LUNIXI_PRIVATE_KEY`) and optional `LUNIXI_BASE_URL`; they are never passed
+  to the upstream.
+- **Exit codes**: 0 stopped (SIGTERM / SIGINT) or `--check` valid, 1 internal
+  error, 2 usage or configuration error, 3 upstream exited or could not start,
+  4 cannot listen.
+- **Programmatic**: `createAgentMcpGate(config, { identity, env, writeLog, onFatal })`
+  returns `{ listen(), close(), handleRequest(req, res) }`; mount
+  `handleRequest` at the exact path agents sign.
+- **Not protected**: an agent that reaches the upstream directly. Make the
+  upstream reachable only through the gate.
+
+See [the Turkish guide](docs/agent-mcp-gate.tr.md).
 
 ## Marketplace (sub-dealers)
 
@@ -1780,7 +2153,7 @@ Sample groups:
 - `08-wallet`: end user, balances, W2W transfer, payment request, card top-up, QR, bulk payout, operations
 - `09-bank-accounts`: connections and accounts with freshness, balances, incoming transfers matched to orders, fresh-read request, transaction webhook endpoint
 - `10-insurance`: ticket cancellation insurance sold with your payment (eligibility, quote, order, premium item, bind), insurance data on the checkout item (prefill, quote on the payment), premium collected outside Lunixi with policy request, cancel and refund, policy PDF, orders, reconciliation summary and CSV, reference codes, webhook endpoint
-- `11-agent-guard`: agent mandate create / read / list, and a "start payment" MCP tool behind `withAgentGuard` (mount into your server)
+- `11-agent-guard`: agent mandate create / read / list; a "start payment" MCP tool behind `guardAgentTool` with the strict policy and a confirmation hook; banking tools (transfer, card setting, account read) from the templates, and the same transfer on `createAgentGate` (mount into your server)
 - `express`: minimal Express integration server
 - `nestjs`: provider/module/service/controller sample for NestJS applications
 

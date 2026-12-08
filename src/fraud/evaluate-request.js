@@ -6,6 +6,11 @@ const {
   SUBJECT_ID_MAX_LENGTH,
   SUB_MERCHANT_REF_PATTERN,
 } = require('./taxonomy');
+const {
+  POINT_OF_SALE_FIELDS,
+  POINT_OF_SALE_LOCATION_FIELDS,
+  POINT_OF_SALE_ORIGINAL_FIELDS,
+} = require('./card-present-values');
 
 /**
  * Fields the customer decision endpoint accepts.
@@ -43,6 +48,7 @@ const ALLOWED_FIELDS = Object.freeze([
   'billPayment',
   'loanApplication',
   'payout',
+  'pointOfSale',
   'customer',
   'device',
   'session',
@@ -72,6 +78,35 @@ function assertBoundedString(value, field, maxLength) {
   }
 }
 
+function assertKeys(value, path, allowed) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ConfigurationError(`Fraud request field '${path}' must be an object.`);
+  }
+  const unknown = Object.keys(value).filter((key) => !allowed.includes(key));
+  if (unknown.length > 0) {
+    throw new ConfigurationError(
+      `Unknown key(s) in '${path}': ${unknown.join(', ')}. Allowed: ${allowed.join(', ')}. `
+      + 'Never send a card number, track data, PIN or CVV; identify the card with payment.cardFingerprint.',
+    );
+  }
+}
+
+/**
+ * Card-present details. Only the key set is checked here: a value outside a
+ * dictionary is dropped by the service without stopping the decision, so the
+ * SDK does not turn a terminal's unexpected value into a failed payment.
+ * Unknown keys are a programming error and fail locally, which also keeps raw
+ * card data out of the request.
+ */
+function assertPointOfSale(pointOfSale) {
+  if (pointOfSale === undefined || pointOfSale === null) return;
+  assertKeys(pointOfSale, 'pointOfSale', POINT_OF_SALE_FIELDS);
+  for (const [key, allowed] of [['terminalLocation', POINT_OF_SALE_LOCATION_FIELDS], ['original', POINT_OF_SALE_ORIGINAL_FIELDS]]) {
+    const nested = pointOfSale[key];
+    if (nested !== undefined && nested !== null) assertKeys(nested, `pointOfSale.${key}`, allowed);
+  }
+}
+
 /**
  * Validates and normalizes an evaluate request.
  *
@@ -93,6 +128,7 @@ function toEvaluateBody(request) {
 
   assertBoundedString(request.transactionRef, 'transactionRef', TRANSACTION_REF_MAX_LENGTH);
   assertBoundedString(request.subjectId, 'subjectId', SUBJECT_ID_MAX_LENGTH);
+  assertPointOfSale(request.pointOfSale);
 
   if (request.subMerchantRef !== undefined && request.subMerchantRef !== null) {
     if (typeof request.subMerchantRef !== 'string' || !SUB_MERCHANT_REF_PATTERN.test(request.subMerchantRef)) {

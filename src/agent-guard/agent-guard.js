@@ -3,8 +3,15 @@
 const crypto = require('node:crypto');
 const { LunixiError, ConfigurationError, ApiError } = require('../errors');
 const { IDENTITY_AGENT_SURFACES, IDENTITY_AGENT_PRODUCT_CONTEXTS } = require('../identity/identity-values');
+const {
+  OUTCOMES, AGENT_GUARD_OUTCOMES, AgentGuardDecision, agentsOf, checkProof, isTransientApiError,
+} = require('./agent-decision');
 
 /**
+ * Agent guard, version 1 (deprecated: use `guardAgentTool`, which holds the
+ * mandate amount until your tool succeeded and ships ready policies). Kept
+ * unchanged for existing integrations.
+ *
  * Agent guard for your own MCP server (or API): put it in front of a tool
  * handler.
  *
@@ -25,37 +32,19 @@ const { IDENTITY_AGENT_SURFACES, IDENTITY_AGENT_PRODUCT_CONTEXTS } = require('..
  * message.
  */
 
-const OUTCOMES = Object.freeze({ ALLOW: 'allow', DENY: 'deny', REQUIRE_CONFIRMATION: 'require_confirmation' });
-const AGENT_GUARD_OUTCOMES = Object.freeze(Object.values(OUTCOMES));
-const ON_VERIFY_ERROR = Object.freeze(['deny', 'allow']);
 const TOOL_NAME = /^[A-Za-z0-9._:/-]{1,128}$/;
 const MAX_CALL_ID = 512;
-const MAX_REASON = 256;
 const KEY_PREFIX = 'agk_';
-const VERIFY_IN_PROGRESS = 'identity.agent_verify.in_progress';
 const MANDATE_FIELDS = ['mandateId', 'amount', 'currency', 'subjectRef', 'recipientRef', 'consume'];
-
-/** Decisions a `policy` returns. */
-const AgentGuardDecision = Object.freeze({
-  allow: () => Object.freeze({ outcome: OUTCOMES.ALLOW }),
-  deny: (reason) => Object.freeze({ outcome: OUTCOMES.DENY, reason: decisionReason(reason) }),
-  requireConfirmation: (reason) => Object.freeze({ outcome: OUTCOMES.REQUIRE_CONFIRMATION, reason: decisionReason(reason) }),
-});
-
-function decisionReason(reason) {
-  if (reason === undefined || reason === null) return null;
-  if (typeof reason !== 'string' || reason.length > MAX_REASON) {
-    throw new ConfigurationError(`A decision reason must be a string of at most ${MAX_REASON} characters.`);
-  }
-  return reason;
-}
+const ON_VERIFY_ERROR = Object.freeze(['deny', 'allow']);
 
 /**
  * The tool call was not run: your policy denied it or asked for the user's
  * confirmation, or the verification could not be used. `outcome` is `deny`
  * or `require_confirmation`; `reason` is the policy's reason, or
  * `verify_unavailable` / `verify_rejected` when the verification call
- * failed. `evidence` is what the policy saw (null when it did not run).
+ * failed; `reasonCodes` lists every reason (`reason` is the first).
+ * `evidence` is what the policy saw (null when it did not run).
  */
 class AgentGuardRejectedError extends LunixiError {
   constructor(outcome, reason, evidence, options = {}) {
@@ -64,6 +53,7 @@ class AgentGuardRejectedError extends LunixiError {
       : 'The tool call was denied by the agent guard.', options);
     this.outcome = outcome;
     this.reason = reason ?? null;
+    this.reasonCodes = Object.freeze(Array.isArray(options.reasonCodes) ? [...options.reasonCodes] : (this.reason ? [this.reason] : []));
     this.evidence = evidence ?? null;
   }
 }
@@ -117,14 +107,6 @@ function requireFunction(options, name) {
   return options[name];
 }
 
-/** `client.identity.agents`, from a LunixiClient, an IdentityClient or the agents client itself. */
-function agentsOf(identity) {
-  const candidates = [identity?.identity?.agents, identity?.agents, identity];
-  const agents = candidates.find((entry) => entry && typeof entry.verify === 'function');
-  if (!agents) throw new ConfigurationError('withAgentGuard: identity must be a LunixiClient, client.identity or client.identity.agents.');
-  return agents;
-}
-
 function checkOptions(handler, options) {
   if (typeof handler !== 'function') throw new ConfigurationError('withAgentGuard: the handler must be a function.');
   if (options === null || typeof options !== 'object' || Array.isArray(options)) {
@@ -149,7 +131,7 @@ function checkOptions(handler, options) {
     }
   }
   return {
-    agents: agentsOf(options.identity),
+    agents: agentsOf(options.identity, 'withAgentGuard'),
     extractProof: requireFunction(options, 'extractProof'),
     callId: requireFunction(options, 'callId'),
     policy: options.policy,
@@ -162,20 +144,6 @@ function checkOptions(handler, options) {
   };
 }
 
-function checkProof(proof) {
-  if (!proof || typeof proof !== 'object' || !['http', 'stdio'].includes(proof.transport)) {
-    throw new ConfigurationError('extractProof must return { transport: "http" | "stdio", httpSignature }.');
-  }
-  const signature = proof.httpSignature ?? null;
-  if (signature !== null && (typeof signature !== 'object' || Array.isArray(signature))) {
-    throw new ConfigurationError('extractProof: httpSignature must be an object or null.');
-  }
-  if (proof.transport === 'stdio' && signature !== null) {
-    throw new ConfigurationError('extractProof: a stdio call has no HTTP signature.');
-  }
-  return { transport: proof.transport, httpSignature: signature };
-}
-
 function checkMandate(mandate) {
   if (mandate === undefined || mandate === null) return null;
   if (typeof mandate !== 'object' || Array.isArray(mandate)) throw new ConfigurationError('resolveMandate must return an object or null.');
@@ -183,13 +151,6 @@ function checkMandate(mandate) {
   if (unknown.length > 0) throw new ConfigurationError(`resolveMandate returned unknown field(s) ${unknown.join(', ')}.`);
   if (mandate.consume !== undefined && typeof mandate.consume !== 'boolean') throw new ConfigurationError('resolveMandate: consume must be a boolean.');
   return mandate;
-}
-
-/** The verification is unavailable (network, timeout, 5xx, 429, still in progress): `onVerifyError` decides. */
-function verifyUnavailable(error) {
-  if (!(error instanceof ApiError)) return false;
-  const status = error.statusCode;
-  return status === 0 || status >= 500 || status === 429 || (status === 409 && error.code === VERIFY_IN_PROGRESS);
 }
 
 function checkDecision(decision) {
@@ -258,7 +219,7 @@ function withAgentGuard(handler, options) {
     } catch (error) {
       if (error instanceof ConfigurationError) throw error;
       const summary = error instanceof ApiError ? { statusCode: error.statusCode, code: error.code } : { statusCode: 0, code: null };
-      if (!verifyUnavailable(error)) return reject(OUTCOMES.DENY, 'verify_rejected', null, args, callContext, error);
+      if (!isTransientApiError(error)) return reject(OUTCOMES.DENY, 'verify_rejected', null, args, callContext, error);
       if (config.onVerifyError === 'deny') return reject(OUTCOMES.DENY, 'verify_unavailable', null, args, callContext, error);
       verifyError = summary;
     }

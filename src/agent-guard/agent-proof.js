@@ -1,6 +1,7 @@
 'use strict';
 
 const { ConfigurationError } = require('../errors');
+const { contentDigest } = require('../identity/content-digest');
 
 /**
  * Proof extractors for `withAgentGuard` — one per MCP transport.
@@ -11,7 +12,11 @@ const { ConfigurationError } = require('../errors');
  *   transport       'http' (Streamable HTTP) or 'stdio'
  *   httpSignature   the agent's HTTP message signature headers and the
  *                   request components they cover, exactly as they reached
- *                   your server, or null when there is none
+ *                   your server, or null when there is none. When the
+ *                   request carries a `Content-Digest` header it is
+ *                   forwarded as `contentDigest`, with `bodyDigest` (the
+ *                   digest of the body you received) when the extractor can
+ *                   read the raw body
  *
  * Nothing here verifies anything: verification happens in Lunixi
  * (`identity.agents.verify`). Header values are not logged or put in errors.
@@ -35,6 +40,15 @@ function readHeader(headers, name) {
   }
   if (Array.isArray(value)) value = value.join(', ');
   return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+/**
+ * The digest algorithm for `bodyDigest`: `sha-256` unless the agent's
+ * `Content-Digest` header carries only `sha-512`.
+ */
+function bodyDigestAlgorithm(header) {
+  if (/(?:^|,)\s*sha-256\s*=/.test(header)) return 'sha-256';
+  return /(?:^|,)\s*sha-512\s*=/.test(header) ? 'sha-512' : 'sha-256';
 }
 
 /** `{ path, query }` from an origin-form target (`/mcp?x=1`) or an absolute URL; the query without `?`, encoded as received. */
@@ -68,6 +82,13 @@ function splitTarget(target) {
  * origins registered for your identity key, or the signature is reported as
  * failed.
  *
+ * `options.rawBody(callContext)` returns the request body exactly as it was
+ * received (a string or bytes, synchronously), or null when you do not have
+ * it. When the request carries a `Content-Digest` header, the extractor
+ * forwards it as `contentDigest` and, with `rawBody`, adds `bodyDigest`
+ * (`contentDigest(rawBody)`) so that a signature covering the body can be
+ * checked (`bodyBound` in the answer). The raw body never leaves your server.
+ *
  * No `Signature`, `Signature-Input` or `Signature-Agent` header: the proof is
  * null (the evidence then says no agent proof was presented).
  */
@@ -81,6 +102,10 @@ function streamableHttpProofExtractor(options = {}) {
     throw new ConfigurationError('streamableHttpProofExtractor: authority must be a non-empty string.');
   }
   const fixedAuthority = options.authority === undefined ? undefined : options.authority.trim();
+  if (options.rawBody !== undefined && typeof options.rawBody !== 'function') {
+    throw new ConfigurationError('streamableHttpProofExtractor: rawBody must be a function.');
+  }
+  const readBody = options.rawBody;
 
   return function extractStreamableHttpProof(callContext) {
     const request = pick(callContext);
@@ -104,6 +129,15 @@ function streamableHttpProofExtractor(options = {}) {
 
     const httpSignature = { ...found, method: request.method.toUpperCase(), authority, path: path || '/' };
     if (query !== undefined) httpSignature.query = query;
+    const declared = readHeader(headers, 'content-digest');
+    if (declared !== undefined) {
+      httpSignature.contentDigest = declared;
+      const body = readBody ? readBody(callContext) : undefined;
+      if (body !== undefined && body !== null) {
+        if (typeof body.then === 'function') throw new ConfigurationError('streamableHttpProofExtractor: rawBody must return the body, not a promise.');
+        httpSignature.bodyDigest = contentDigest(body, bodyDigestAlgorithm(declared));
+      }
+    }
     return { transport: 'http', httpSignature };
   };
 }

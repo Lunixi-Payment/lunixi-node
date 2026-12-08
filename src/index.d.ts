@@ -2649,7 +2649,7 @@ export class PhysicalPosOutcomeUnknownError extends ApiError {
 // ───────────────────────────── Fraud ─────────────────────────────
 
 /** Channels an external caller may declare. Platform channels are not declarable. */
-export type FraudChannel = 'merchant_form' | 'standalone_api';
+export type FraudChannel = 'merchant_form' | 'standalone_api' | 'card_present';
 export type FraudSurface = 'form_gate' | 'transaction' | 'withdrawal_gate' | 'settlement';
 export type FraudStage =
   | 'pre_authorization'
@@ -2671,7 +2671,8 @@ export type FraudOperationKind =
   | 'agent_topup'
   | 'bank_transfer_topup'
   | 'outbound_transfer'
-  | 'inbound_transfer';
+  | 'inbound_transfer'
+  | FraudPosOperationKind;
 export type FraudAuthMode = '2d' | '3d';
 export type FraudProductContext =
   | 'live_session'
@@ -2679,6 +2680,101 @@ export type FraudProductContext =
   | 'hosted_payment_form'
   | 'direct_api';
 export type FraudDecisionOutcome = 'allow' | 'review' | 'block' | 'force_3d';
+
+// Card-present (physical POS). Every field is optional. A value outside a
+// dictionary is dropped from a decision request (the decision still runs) and
+// is a 400 at event ingest. There is no field for a card number, track data,
+// PIN or CVV: identify the card with `payment.cardFingerprint`.
+export type FraudPosOperationKind =
+  | 'pos_sale'
+  | 'pos_preauth'
+  | 'pos_preauth_close'
+  | 'pos_void'
+  | 'pos_refund'
+  | 'pos_unmatched_refund';
+export type FraudPosPaymentInstrument =
+  | 'card'
+  | 'meal_card'
+  | 'gift_card'
+  | 'city_card'
+  | 'qr'
+  | 'wallet'
+  | 'cash'
+  | 'bank_transfer'
+  | 'other';
+export type FraudPosEntryMode = 'chip' | 'contactless' | 'swipe' | 'manual' | 'qr' | 'other';
+export type FraudPosCardholderVerification = 'pin' | 'signature' | 'consumer_device' | 'none';
+export type FraudPosCardType = 'credit' | 'debit' | 'prepaid';
+export type FraudPosTerminalEventType =
+  | 'terminal_relocated'
+  | 'terminal_bank_list_changed'
+  | 'terminal_software_changed'
+  | 'terminal_went_offline'
+  | 'terminal_came_online'
+  | 'terminal_paired'
+  | 'terminal_pairing_rejected'
+  | 'terminal_key_rotated';
+export type FraudPosCashierEventType = 'cashier_login_failed' | 'cashier_locked';
+export type FraudPosContextEventType = FraudPosTerminalEventType | FraudPosCashierEventType | 'settlement_reported';
+
+export interface FraudPointOfSaleLocation {
+  /** ISO 3166 alpha-2. */
+  country?: string;
+  /** Up to 64 characters. */
+  city?: string;
+  /** Up to 64 characters. */
+  district?: string;
+}
+
+/** The original transaction of a refund, void or pre-authorization close. */
+export interface FraudPointOfSaleOriginal {
+  paymentId?: string;
+  transactionRef?: string;
+  /** ISO 8601. */
+  occurredAt?: string;
+  /** Minor units as an integer string; needs `currency`. */
+  amount?: string;
+  currency?: string;
+  terminalId?: string;
+  storeId?: string;
+  cashierId?: string;
+  /** Your own digest or token of the card. */
+  cardFingerprint?: string;
+}
+
+/** `pointOfSale` of a decision request, sent with `channel: 'card_present'`. */
+export interface FraudPointOfSale {
+  /** Ids: letters, digits and `. _ : @ / -`, 1-128 characters. */
+  terminalId?: string;
+  terminalLocation?: FraudPointOfSaleLocation;
+  storeId?: string;
+  registerId?: string;
+  cashierId?: string;
+  /** IANA time zone of the terminal, e.g. `Europe/Istanbul`. */
+  timezone?: string;
+  paymentInstrument?: FraudPosPaymentInstrument;
+  entryMode?: FraudPosEntryMode;
+  cardholderVerification?: FraudPosCardholderVerification;
+  offlineApproved?: boolean;
+  fallbackUsed?: boolean;
+  cardType?: FraudPosCardType;
+  cardDomestic?: boolean;
+  /** Letters, digits and `. _ + -`, 1-64 characters. */
+  terminalSoftwareVersion?: string;
+  original?: FraudPointOfSaleOriginal;
+}
+
+/** `settlement` of a `settlement_reported` event: the bank's end-of-day versus your system. */
+export interface FraudPosSettlement {
+  /** YYYY-MM-DD. */
+  businessDate?: string;
+  bankCount?: number;
+  /** Minor units as an integer string; needs `currency`. */
+  bankAmount?: string;
+  systemCount?: number;
+  systemAmount?: string;
+  currency?: string;
+}
 
 /**
  * Body of a decision request.
@@ -2714,6 +2810,8 @@ export interface FraudEvaluateRequest {
   billPayment?: JsonObject;
   loanApplication?: JsonObject;
   payout?: JsonObject;
+  /** Card-present details, with `channel: 'card_present'`. Unknown keys fail locally. */
+  pointOfSale?: FraudPointOfSale;
   customer?: JsonObject;
   device?: JsonObject;
   session?: JsonObject;
@@ -2726,6 +2824,29 @@ export interface FraudEvaluateRequest {
   identityAssertion?: string;
 }
 
+export type FraudDecisionWarningCode = 'field_missing';
+export type FraudDecisionWarningAffects =
+  | 'customer_history'
+  | 'amount_rules'
+  | 'outcome_labels'
+  | 'device_signals'
+  | 'network_signals'
+  | 'card_signals'
+  | 'payee_history';
+
+/**
+ * A request field that was missing and weakens detection. Informational only:
+ * a warning never changes the decision. New codes and families may be added;
+ * ignore unknown ones.
+ */
+export interface FraudDecisionWarning extends JsonObject {
+  code: FraudDecisionWarningCode | string;
+  /** Request field path, e.g. `device.ipAddress`. */
+  field: string;
+  /** Check family that is weaker without the field. */
+  affects: FraudDecisionWarningAffects | string;
+}
+
 export interface FraudDecision extends JsonObject {
   decision?: FraudDecisionOutcome;
   score?: number;
@@ -2733,6 +2854,8 @@ export interface FraudDecision extends JsonObject {
   reasonCodes?: string[];
   matchedRules?: string[];
   tags?: string[];
+  /** Missing request fields (evaluate responses; empty when nothing is missing). */
+  warnings?: FraudDecisionWarning[];
 }
 
 export interface FraudDecisionFilters {
@@ -2964,11 +3087,224 @@ export class FraudNamedListsClient {
   ): Promise<NamedListRemoveResult>;
 }
 
+export type HistoryImportKind = 'events' | 'labels' | 'list_entries' | 'customer_profiles';
+export type HistoryImportStatus = 'OPEN' | 'SEALED' | 'REBUILDING' | 'DONE' | 'FAILED' | 'CANCELLED' | 'ROLLED_BACK';
+export type HistoryImportLabelOutcome = 'fraud' | 'legit' | 'loss_non_fraud';
+export type HistoryImportListType = 'block' | 'trusted';
+
+export interface HistoryImportCreateRequest {
+  /** Start of the period (inclusive), ISO-8601 with an explicit offset; at most 13 months before `cutoverAt`. */
+  rangeFrom: string;
+  /** End of the period (exclusive): when live event sending started. Defaults to now. */
+  cutoverAt?: string;
+  /** Default `['events']`. */
+  kinds?: HistoryImportKind[];
+  /** Up to 120 characters. */
+  label?: string;
+}
+
+export interface HistoryImportKindCounters {
+  received: number;
+  inserted: number;
+  deduplicated: number;
+  rejected: number;
+}
+
+export interface HistoryImportJob extends JsonObject {
+  id: string;
+  status: HistoryImportStatus;
+  kinds: HistoryImportKind[];
+  label: string | null;
+  rangeFrom: string;
+  cutoverAt: string;
+  counters: Partial<Record<HistoryImportKind, HistoryImportKindCounters>>;
+  minOccurredAt: string | null;
+  maxOccurredAt: string | null;
+  lastBatchSeq: number;
+  /** How many imported events carried each field; weak coverage means weaker history-based checks. */
+  fieldPresence: { total: number; fields: Record<string, number>; scopes: Record<string, number> };
+  rebuild: JsonObject | null;
+  errorCode: string | null;
+  requestedBy: string | null;
+  cancelledAt: string | null;
+  sealedAt: string | null;
+  rolledBackAt: string | null;
+  rolledBackRows: number;
+  rollbackCompletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HistoryImportJobPage {
+  items: HistoryImportJob[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  totalCount: number | null;
+}
+
+export interface HistoryImportRowRejection extends JsonObject {
+  /** Row index in the batch. */
+  index: number;
+  /** Your `eventId` / `ref`, when the row had one. */
+  ref: string | null;
+  code: string;
+}
+
+export interface HistoryImportBatchResult extends JsonObject {
+  jobId: string;
+  kind: HistoryImportKind;
+  batchSeq: number;
+  received: number;
+  inserted: number;
+  deduplicated: number;
+  rejected: number;
+  rejections: HistoryImportRowRejection[];
+  lastBatchSeq: number;
+  /** true when the same batch was sent before and the stored result is returned. */
+  replayed: boolean;
+}
+
+export interface HistoryImportRejection extends JsonObject {
+  id: string;
+  kind: HistoryImportKind;
+  batchSeq: number;
+  ref: string | null;
+  code: string;
+  createdAt: string;
+}
+
+export interface HistoryImportRejectionPage {
+  items: HistoryImportRejection[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  totalCount: number | null;
+}
+
+export interface HistoryImportLabelInput {
+  /** Give `eventId` or `paymentId`. */
+  eventId?: string;
+  paymentId?: string;
+  label: HistoryImportLabelOutcome;
+  /** ISO-8601 with an explicit offset. */
+  labeledAt: string;
+  reasonCode?: string;
+}
+
+export interface HistoryImportListEntryInput {
+  ref?: string;
+  listType: HistoryImportListType;
+  /** Value type, as in the list API (`email`, `phone`, `ip`, `card_bin`, `device_id`, …). */
+  dataType: string;
+  value: string;
+  description?: string;
+  expiresAt?: string;
+}
+
+export interface HistoryImportCustomerProfileInput {
+  ref?: string;
+  customerId: string;
+  /** `{ amount: '2500000', currency: 'TRY' }` — minor-unit string. */
+  declaredMonthlyIncome?: { amount: string; currency: string };
+  expectedMonthlyVolume?: { amount: string; currency: string };
+  /** ISO-8601 with an explicit offset; the latest declaration wins. */
+  declaredAt: string;
+}
+
+export interface HistoryImportUploadSummary {
+  batches: number;
+  lastBatchSeq: number | null;
+  received: number;
+  inserted: number;
+  deduplicated: number;
+  rejected: number;
+  rejections: Array<HistoryImportRowRejection & { batchSeq: number }>;
+}
+
+export interface HistoryImportRollbackResult extends JsonObject {
+  job: HistoryImportJob;
+  deletedRows: number;
+  deletedByKind?: Partial<Record<HistoryImportKind, number>>;
+  /** false: call `rollback()` again to remove the rest. */
+  completed: boolean;
+}
+
+/**
+ * Writes need `actorId` (sent as `X-Actor-Id`): the person in your organization running the import.
+ * A batch is identified by kind + `batchSeq`; sending it again returns the stored result.
+ */
+export class FraudHistoryImportsClient {
+  create(job: HistoryImportCreateRequest, options: { actorId: string; idempotencyKey?: string }): Promise<HistoryImportJob>;
+  get(jobId: string): Promise<HistoryImportJob>;
+  list(filters?: { limit?: number; cursor?: string; status?: HistoryImportStatus }): Promise<HistoryImportJobPage>;
+  listRejections(jobId: string, filters?: { limit?: number; cursor?: string }): Promise<HistoryImportRejectionPage>;
+  recordEvents(jobId: string, batchSeq: number, events: JsonObject[], options: { actorId: string; idempotencyKey?: string }): Promise<HistoryImportBatchResult>;
+  recordLabels(jobId: string, batchSeq: number, labels: HistoryImportLabelInput[], options: { actorId: string; idempotencyKey?: string }): Promise<HistoryImportBatchResult>;
+  recordListEntries(jobId: string, batchSeq: number, entries: HistoryImportListEntryInput[], options: { actorId: string; idempotencyKey?: string }): Promise<HistoryImportBatchResult>;
+  recordCustomerProfiles(
+    jobId: string,
+    batchSeq: number,
+    profiles: HistoryImportCustomerProfileInput[],
+    options: { actorId: string; idempotencyKey?: string },
+  ): Promise<HistoryImportBatchResult>;
+  upload(
+    jobId: string,
+    kind: HistoryImportKind,
+    rows: JsonObject[],
+    options: { actorId: string; startBatchSeq?: number },
+  ): Promise<HistoryImportUploadSummary>;
+  seal(jobId: string, options: { actorId: string }): Promise<HistoryImportJob>;
+  cancel(jobId: string, options: { actorId: string }): Promise<HistoryImportJob>;
+  rollback(jobId: string, options: { actorId: string }): Promise<HistoryImportRollbackResult>;
+  retryRebuild(jobId: string, options: { actorId: string }): Promise<HistoryImportJob>;
+}
+
+export const HISTORY_IMPORT_KINDS: readonly HistoryImportKind[];
+export const HISTORY_IMPORT_STATUSES: readonly HistoryImportStatus[];
+export const HISTORY_IMPORT_LABEL_OUTCOMES: readonly HistoryImportLabelOutcome[];
+export const HISTORY_IMPORT_LIST_TYPES: readonly HistoryImportListType[];
+export const HISTORY_IMPORT_CREATE_FIELDS: readonly (keyof HistoryImportCreateRequest)[];
+export const HISTORY_IMPORT_LABEL_FIELDS: readonly (keyof HistoryImportLabelInput)[];
+export const HISTORY_IMPORT_LIST_ENTRY_FIELDS: readonly (keyof HistoryImportListEntryInput)[];
+export const HISTORY_IMPORT_CUSTOMER_PROFILE_FIELDS: readonly (keyof HistoryImportCustomerProfileInput)[];
+export const HISTORY_IMPORT_TIMESTAMP_PATTERN: RegExp;
+export const HISTORY_IMPORT_LIMITS: {
+  readonly eventsPerBatch: 500;
+  readonly labelsPerBatch: 1000;
+  readonly listEntriesPerBatch: 1000;
+  readonly customerProfilesPerBatch: 1000;
+  readonly maxDepthMonths: 13;
+  readonly labelLength: 120;
+  readonly batchSeqMax: 2147483647;
+  readonly listPageSizeMax: 100;
+  readonly rejectionsPageSizeMax: 500;
+};
+export const FRAUD_DECISION_WARNING_CODES: readonly FraudDecisionWarningCode[];
+export const FRAUD_DECISION_WARNING_AFFECTS: readonly FraudDecisionWarningAffects[];
+
+export const CARD_PRESENT_CHANNEL: 'card_present';
+export const POS_OPERATION_KINDS: readonly FraudPosOperationKind[];
+export const POS_PAYMENT_INSTRUMENTS: readonly FraudPosPaymentInstrument[];
+export const POS_ENTRY_MODES: readonly FraudPosEntryMode[];
+export const POS_CARDHOLDER_VERIFICATIONS: readonly FraudPosCardholderVerification[];
+export const POS_CARD_TYPES: readonly FraudPosCardType[];
+export const POS_TERMINAL_EVENT_TYPES: readonly FraudPosTerminalEventType[];
+export const POS_CASHIER_EVENT_TYPES: readonly FraudPosCashierEventType[];
+export const POS_SETTLEMENT_EVENT_TYPE: 'settlement_reported';
+/** Event types for terminal, cashier and end-of-day events at event ingest. */
+export const POS_CONTEXT_EVENT_TYPES: readonly FraudPosContextEventType[];
+export const POINT_OF_SALE_FIELDS: readonly (keyof FraudPointOfSale)[];
+export const POINT_OF_SALE_LOCATION_FIELDS: readonly (keyof FraudPointOfSaleLocation)[];
+export const POINT_OF_SALE_ORIGINAL_FIELDS: readonly (keyof FraudPointOfSaleOriginal)[];
+/** Card-present fields that sit flat on an ingested event. */
+export const POS_EVENT_FIELDS: readonly string[];
+export const POS_SETTLEMENT_FIELDS: readonly (keyof FraudPosSettlement)[];
+
 export class FraudClient {
   readonly events: FraudEventsClient;
   readonly decisions: FraudDecisionsClient;
   readonly ukClaims: FraudUkClaimsClient;
   readonly namedLists: FraudNamedListsClient;
+  readonly historyImports: FraudHistoryImportsClient;
   evaluate(request: FraudEvaluateRequest): Promise<FraudDecision>;
 }
 
@@ -3031,7 +3367,11 @@ export const FRAUD_EVALUATE_FIELDS: readonly (keyof FraudEvaluateRequest)[];
 
 /** Fraud request dictionaries. */
 export const fraud: {
-  readonly CHANNELS: { readonly MERCHANT_FORM: 'merchant_form'; readonly STANDALONE_API: 'standalone_api' };
+  readonly CHANNELS: {
+    readonly MERCHANT_FORM: 'merchant_form';
+    readonly STANDALONE_API: 'standalone_api';
+    readonly CARD_PRESENT: 'card_present';
+  };
   readonly SURFACES: Record<string, FraudSurface>;
   readonly STAGES: Record<string, FraudStage>;
   readonly OPERATION_KINDS: Record<string, FraudOperationKind>;
@@ -8427,7 +8767,12 @@ export class KycClient {
 export const IDENTITY_ANALYZE_FIELDS: readonly string[];
 export type IdentityOperation =
   | 'analyzeSync' | 'analyze' | 'accountLinks' | 'getSession' | 'relatedSessions' | 'timeline' | 'topSources' | 'listSessions'
-  | 'verifyAgent' | 'createAgentMandate' | 'getAgentMandate' | 'listAgentMandates' | 'revokeAgentMandate';
+  | 'verifyAgent' | 'commitAgentReservation' | 'confirmAgentReservation' | 'releaseAgentReservation'
+  | 'createAgentReservationConfirmationChallenge'
+  | 'listAgentVerifications' | 'getAgentVerification' | 'getAgentPolicy'
+  | 'createAgentMandate' | 'createAgentMandateConfirmationChallenge' | 'getAgentMandate' | 'listAgentMandates'
+  | 'listAgentMandateReservations' | 'revokeAgentMandate'
+  | 'registerAgentConfirmationKey' | 'listAgentConfirmationKeys' | 'revokeAgentConfirmationKey';
 export const IDENTITY_ROUTES: Readonly<Record<IdentityOperation, ProductRoute>>;
 
 export interface IdentityAnalyzeRequest {
@@ -8489,12 +8834,64 @@ export class IdentityClient {
   readonly agents: IdentityAgentsClient;
   /** Agent mandates (`/api/v1/identity/agent-mandates`). */
   readonly agentMandates: IdentityAgentMandatesClient;
+  /** Passkeys your users confirm mandates and holds with (`/api/v1/identity/agent-confirmation-keys`). */
+  readonly agentConfirmationKeys: IdentityAgentConfirmationKeysClient;
 }
 
 // ── Identity: agent verification and agent mandates ─────────────────────────
 
 export const IDENTITY_AGENT_VERIFY_FIELDS: readonly string[];
+export const IDENTITY_AGENT_VERIFY_CONTEXT_FIELDS: readonly string[];
 export const IDENTITY_AGENT_MANDATE_CREATE_FIELDS: readonly string[];
+export const IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS: readonly string[];
+export const IDENTITY_AGENT_RESERVATION_RELEASE_FIELDS: readonly string[];
+/** Body of `agents.confirmReservation`: `confirmation`, `idempotencyKey`. */
+export const IDENTITY_AGENT_RESERVATION_CONFIRM_FIELDS: readonly string[];
+/** `agentProof.httpSignature` of `agents.verify`. */
+export const IDENTITY_AGENT_HTTP_SIGNATURE_FIELDS: readonly string[];
+/** `confirmation` (passkey assertion) of `agentMandates.create` and `agents.commitReservation`. */
+export const IDENTITY_AGENT_CONFIRMATION_FIELDS: readonly string[];
+export const IDENTITY_AGENT_CONFIRMATION_KEY_REGISTER_FIELDS: readonly string[];
+/** Public JWK members accepted by `agentConfirmationKeys.register`. */
+export const IDENTITY_AGENT_CONFIRMATION_KEY_PUBLIC_KEY_FIELDS: readonly string[];
+export const IDENTITY_AGENT_CONFIRMATION_ALGORITHMS: readonly IdentityAgentConfirmationAlgorithm[];
+export const IDENTITY_AGENT_CONFIRMATION_KEY_STATUSES: readonly IdentityAgentConfirmationKeyStatus[];
+export const IDENTITY_AGENT_CONFIRMATION_REASON_CODES: readonly IdentityAgentConfirmationReasonCode[];
+export const IDENTITY_AGENT_RECOMMENDATION_DECISIONS: readonly IdentityAgentRecommendationDecision[];
+export const IDENTITY_AGENT_RECOMMENDATION_REASON_CODES: readonly IdentityAgentRecommendationReasonCode[];
+export const IDENTITY_AGENT_POLICY_PRESETS: readonly IdentityAgentPolicyPreset[];
+export const IDENTITY_AGENT_CONTENT_DIGEST_ALGORITHMS: readonly IdentityAgentContentDigestAlgorithm[];
+/** `agent.reasonCodes` when a signature covering the body could not be bound to it. */
+export const IDENTITY_AGENT_CONTENT_DIGEST_REASON_CODES: readonly IdentityAgentContentDigestReasonCode[];
+/** Version of the action catalog the constants describe. */
+export const IDENTITY_AGENT_ACTION_CATALOG_VERSION: 1;
+/** The 13 product families of the action catalog, server order. */
+export const IDENTITY_AGENT_ACTION_FAMILIES: readonly IdentityAgentActionFamily[];
+/** The 70 action codes of catalog version 1 (`<family>.<type>`), server order. Not closed: `custom:<name>` is accepted too. */
+export const IDENTITY_AGENT_ACTIONS: readonly string[];
+export const IDENTITY_AGENT_ACTION_NATURES: readonly IdentityAgentActionNature[];
+export const IDENTITY_AGENT_ACTION_LIMIT_FORMS: readonly IdentityAgentActionLimitForm[];
+export const IDENTITY_AGENT_ACTION_RISKS: readonly IdentityAgentActionRisk[];
+export const IDENTITY_AGENT_RESERVATION_OUTCOMES: readonly IdentityAgentReservationOutcome[];
+export const IDENTITY_AGENT_RESERVATION_STATUSES: readonly IdentityAgentReservationStatus[];
+
+/**
+ * `"sha256:" + lowercase hex` of SHA-256 over the canonical JSON (RFC 8785,
+ * integers only) of `value`. Throws `ConfigurationError` for a fraction, a
+ * number beyond ±9007199254740991, NaN / Infinity, `undefined`, a bigint and
+ * any object that is not a plain object or an array: pass amounts and decimals
+ * as strings.
+ */
+export function argumentsDigest(value: unknown): string;
+/** The canonical JSON text `argumentsDigest` hashes. */
+export function canonicalArgumentsJson(value: unknown): string;
+/**
+ * The digest of a request body in `Content-Digest` syntax, one member:
+ * `sha-256=:<base64 of SHA-256 over the body bytes>:` (or `sha-512`). A string
+ * is hashed as UTF-8; bytes as they are. Anything else throws
+ * `ConfigurationError`. Send it as `agentProof.httpSignature.bodyDigest`.
+ */
+export function contentDigest(body: string | Uint8Array | ArrayBuffer | ArrayBufferView, algorithm?: IdentityAgentContentDigestAlgorithm): string;
 export const IDENTITY_AGENT_SURFACES: readonly IdentityAgentSurface[];
 export const IDENTITY_AGENT_PRODUCT_CONTEXTS: readonly IdentityAgentProductContext[];
 export const IDENTITY_AGENT_CLASSIFICATIONS: readonly IdentityAgentClassification[];
@@ -8512,8 +8909,25 @@ export const IdentityAgentErrorCode: {
   readonly VERIFY_IDEMPOTENCY_UNAVAILABLE: 'identity.agent_verify.idempotency_unavailable';
   readonly VERIFY_CONSUMPTION_UNCERTAIN: 'identity.agent_verify.consumption_uncertain';
   readonly VERIFY_MERCHANT_DOMAINS_UNAVAILABLE: 'identity.agent_verify.merchant_domains_unavailable';
+  readonly VERIFY_RESERVATION_UNCERTAIN: 'identity.agent_verify.reservation_uncertain';
   readonly MANDATE_INVALID_INPUT: 'identity.agent_mandate.invalid_input';
   readonly MANDATE_NOT_FOUND: 'identity.agent_mandate.not_found';
+  readonly MANDATE_IDEMPOTENCY_CONFLICT: 'identity.agent_mandate.idempotency_conflict';
+  readonly VERIFY_POLICY_UNAVAILABLE: 'identity.agent_verify.policy_unavailable';
+  readonly MANDATE_CONFIRMATION_INVALID: 'identity.agent_mandate.confirmation_invalid';
+  readonly MANDATE_INVALID_CURSOR: 'identity.agent_mandate.invalid_cursor';
+  readonly MANDATE_INVALID_STATUS_FILTER: 'identity.agent_mandate.invalid_status_filter';
+  readonly RESERVATION_NOT_FOUND: 'identity.agent_mandate.reservation_not_found';
+  readonly RESERVATION_NOT_OPEN: 'identity.agent_mandate.reservation_not_open';
+  readonly CONFIRMATION_KEY_INVALID_INPUT: 'identity.agent_confirmation_key.invalid_input';
+  readonly CONFIRMATION_KEY_ALREADY_REGISTERED: 'identity.agent_confirmation_key.already_registered';
+  readonly CONFIRMATION_KEY_RP_ID_NOT_REGISTERED: 'identity.agent_confirmation_key.rp_id_not_registered';
+  readonly CONFIRMATION_KEY_NOT_FOUND: 'identity.agent_confirmation_key.not_found';
+  readonly CONFIRMATION_KEY_INVALID_CURSOR: 'identity.agent_confirmation_key.invalid_cursor';
+  readonly CONFIRMATION_KEY_INVALID_STATUS_FILTER: 'identity.agent_confirmation_key.invalid_status_filter';
+  readonly VERIFICATION_INVALID_FILTER: 'identity.agent_verification.invalid_filter';
+  readonly VERIFICATION_INVALID_CURSOR: 'identity.agent_verification.invalid_cursor';
+  readonly VERIFICATION_NOT_FOUND: 'identity.agent_verification.not_found';
 };
 export type IdentityAgentErrorCodeValue = (typeof IdentityAgentErrorCode)[keyof typeof IdentityAgentErrorCode];
 
@@ -8528,9 +8942,78 @@ export type IdentityAgentMandateEvidenceStatus =
 export type IdentityAgentMandateStatus = 'active' | 'revoked' | 'exhausted' | 'expired';
 export type IdentityAgentMandateReasonCode =
   | 'subject_mismatch' | 'revoked' | 'expired' | 'not_yet_valid' | 'exhausted' | 'agent_mismatch' | 'context_not_allowed'
-  | 'recipient_not_allowed' | 'currency_mismatch' | 'per_transaction_limit' | 'count_limit' | 'total_limit' | 'not_found';
+  | 'recipient_not_allowed' | 'currency_mismatch' | 'per_transaction_limit' | 'count_limit' | 'total_limit' | 'not_found'
+  | 'action_not_allowed' | 'tool_not_allowed' | 'audience_mismatch' | 'amount_missing' | 'data_scope_not_allowed'
+  | 'instrument_not_allowed' | 'institution_not_allowed' | 'action_per_transaction_limit' | 'action_count_limit'
+  | 'action_total_limit' | 'velocity_amount_limit' | 'velocity_count_limit' | 'confirmation_required';
 export type IdentityAgentConsumptionSkipReason =
   | 'consume_not_requested' | 'mandate_not_provided' | 'agent_not_verified' | 'subject_ref_missing' | 'replay_unprotected';
+export type IdentityAgentActionFamily =
+  | 'account' | 'transfer' | 'payee' | 'card' | 'payment' | 'wallet' | 'loan' | 'investment' | 'insurance' | 'open_banking'
+  | 'commercial' | 'profile' | 'support';
+export type IdentityAgentActionNature = 'money_movement' | 'commitment' | 'setting_change' | 'data_read';
+export type IdentityAgentActionLimitForm = 'amount' | 'count' | 'data_scope' | 'allow_list';
+export type IdentityAgentActionRisk = 'low' | 'medium' | 'high';
+export type IdentityAgentReservationOutcome =
+  | 'committed' | 'released' | 'reservation_expired' | 'reservation_committed' | 'reservation_released'
+  | 'amount_mismatch' | 'arguments_mismatch' | 'confirmation_required' | 'confirmation_invalid' | 'confirmed';
+export type IdentityAgentReservationStatus = 'reserved' | 'committed' | 'released' | 'expired' | 'rejected';
+export type IdentityAgentConfirmationAlgorithm = 'ES256' | 'RS256' | 'EdDSA';
+export type IdentityAgentConfirmationKeyStatus = 'active' | 'revoked';
+export type IdentityAgentConfirmationReasonCode =
+  | 'challenge_not_found' | 'challenge_used' | 'challenge_expired' | 'challenge_purpose_mismatch' | 'challenge_binding_mismatch'
+  | 'key_not_found' | 'key_revoked' | 'client_data_malformed' | 'client_data_type_mismatch' | 'client_data_challenge_mismatch'
+  | 'origin_not_allowed' | 'authenticator_data_malformed' | 'rp_id_hash_mismatch' | 'user_not_present' | 'user_not_verified'
+  | 'signature_invalid' | 'sign_count_regressed';
+export type IdentityAgentRecommendationDecision = 'allow' | 'deny' | 'require_confirmation';
+export type IdentityAgentRecommendationReasonCode =
+  | 'agent_proof_failed' | 'agent_proof_missing' | 'mandate_not_provided' | 'mandate_refused' | 'confirmation_required';
+export type IdentityAgentPolicyPreset = 'strict' | 'balanced' | 'observe';
+export type IdentityAgentContentDigestAlgorithm = 'sha-256' | 'sha-512';
+export type IdentityAgentContentDigestReasonCode =
+  | 'signature_content_digest_missing' | 'signature_content_digest_malformed' | 'signature_content_digest_algorithm_unsupported'
+  | 'signature_body_digest_missing' | 'signature_body_digest_malformed' | 'signature_content_digest_algorithm_mismatch'
+  | 'signature_content_digest_mismatch';
+
+/**
+ * The user's passkey assertion (`navigator.credentials.get` on your page),
+ * base64url members. The SDK checks the shape and the sizes; the server
+ * verifies it.
+ */
+export interface IdentityAgentConfirmation {
+  type: 'webauthn';
+  /** The `challengeId` of the challenge the assertion answers. */
+  challengeId: string;
+  /** `rawId`, at most 1364 characters. */
+  credentialId: string;
+  /** `response.clientDataJSON`, at most 4096 characters. */
+  clientDataJSON: string;
+  /** `response.authenticatorData`, at most 2048 characters. */
+  authenticatorData: string;
+  /** `response.signature`, at most 1024 characters. */
+  signature: string;
+}
+
+/** A single-use challenge (5 minutes) for the passkey prompt. */
+export interface IdentityAgentConfirmationChallenge {
+  challengeId: string;
+  /** base64url (32 random bytes): pass it to the passkey prompt as is. */
+  challenge: string;
+  purpose: 'mandate_create' | 'reservation_commit' | string;
+  expiresAt: string;
+}
+
+/** The server's advice about one agent call, from the agent policy you chose in the panel. Not a payment or fraud decision. */
+export interface IdentityAgentRecommendation {
+  decision: IdentityAgentRecommendationDecision | string;
+  /** Empty for `allow`; `mandate_refused` is followed by the mandate's own reason. */
+  reasonCodes: string[];
+  policy: IdentityAgentPolicyPreset | string;
+  policyVersion: number;
+  /** `observe` only: what `strict` would have recommended. */
+  wouldDecide?: IdentityAgentRecommendationDecision | string;
+  wouldDecideReasonCodes?: string[];
+}
 
 /** The agent's HTTP message signature, forwarded exactly as it reached your server. */
 export interface IdentityAgentHttpSignature {
@@ -8548,6 +9031,10 @@ export interface IdentityAgentHttpSignature {
   path: string;
   /** Raw query string without the leading `?`. */
   query?: string;
+  /** The request's `Content-Digest` header, as received (at most 8192 characters). Required when the signature covers it. */
+  contentDigest?: string;
+  /** Your digest of the body you received, one member (`contentDigest(body)`): `sha-256=:…:` or `sha-512=:…:`. The raw body is never sent. */
+  bodyDigest?: string;
 }
 
 export interface IdentityAgentVerifyRequest {
@@ -8556,23 +9043,47 @@ export interface IdentityAgentVerifyRequest {
   surface: IdentityAgentSurface;
   /** 8-128 of `A-Z a-z 0-9 . _ : -`. The same key returns the first answer (`replayed: true`). */
   idempotencyKey: string;
-  /** UUID of a mandate; needs `amount` and `currency`. */
+  /** UUID of a mandate; needs `amount` and `currency` unless `action` is given. */
   mandateId?: string;
   /** Minor-unit integer string (`"12500"`). */
   amount?: string;
   currency?: string;
   /** Your customer id (stored only as a keyed hash); required for a debit. */
   subjectRef?: string;
-  context?: { toolName?: string; productContext?: IdentityAgentProductContext; recipientRef?: string };
-  /** Debit the mandate (only for a verified agent with `subjectRef` and a replay-protected signature). */
+  context?: IdentityAgentVerifyContext;
+  /** Debit the mandate (only for a verified agent with `subjectRef` and a replay-protected signature). Not with `reserve`. */
   consume?: boolean;
+  /** Hold the amount or count instead of debiting it; answer carries `mandateReservation`. Not with `consume`. */
+  reserve?: boolean;
+  /** Lifetime of the hold in seconds, 10-900 (default 300). Only with `reserve: true`. */
+  reserveTtlSeconds?: number;
+  /** What the agent is about to do: `<family>.<type>` (`transfer.fast`) or `custom:<name>`. */
+  action?: string;
+  /** `sha256:` + 64 lowercase hex, from `argumentsDigest(toolArguments)`. */
+  argumentsDigest?: string;
+}
+
+export interface IdentityAgentVerifyContext {
+  toolName?: string;
+  productContext?: IdentityAgentProductContext;
+  recipientRef?: string;
+  /** Data scope: your reference of the account the action reads. */
+  accountRef?: string;
+  /** Data scope: how many days back, 0-3660. */
+  lookbackDays?: number;
+  /** Allow-list: your reference of the instrument. */
+  instrumentRef?: string;
+  /** Allow-list: your reference of the institution. */
+  institutionRef?: string;
 }
 
 export interface IdentityAgentMandateEvidence {
   status: IdentityAgentMandateEvidenceStatus | string;
-  /** Always false until user confirmation of mandates is offered. */
+  /** True when the mandate was confirmed by the user's passkey when it was created (not a confirmation of this call). */
   userConfirmed: boolean;
   reason?: IdentityAgentMandateReasonCode | string;
+  /** Present (true) only when the mandate asks for the user's confirmation of this action or amount. Evidence, not a decision. */
+  confirmationRequired?: true;
 }
 
 /** The `agent` block. Evidence, not a decision. */
@@ -8613,6 +9124,35 @@ export type IdentityAgentProof =
   | { verifiable: false; alg: string }
   | { verifiable: false; reason: 'signing_unavailable' };
 
+/** Present only when the request had `reserve: true`. */
+export interface IdentityAgentMandateReservation {
+  requested: true;
+  performed: boolean;
+  skippedReason?: IdentityAgentConsumptionSkipReason | string;
+  /** `allowed`, a reason code, or `not_found`. */
+  outcome?: 'allowed' | IdentityAgentMandateReasonCode | string;
+  /** Only when the hold was made; send it to `commitReservation` / `releaseReservation`. */
+  reservationId?: string;
+  expiresAt?: string;
+  reservationStatus?: IdentityAgentReservationStatus | string;
+  replayed?: boolean;
+  status?: IdentityAgentMandateStatus | string;
+  /** Minor-unit integer string: total minus committed minus open holds. */
+  availableTotal?: string;
+}
+
+/** Present only when the request had `action`. */
+export interface IdentityAgentActionEvidence {
+  code: string;
+  family?: IdentityAgentActionFamily | string;
+  custom: boolean;
+  nature: IdentityAgentActionNature | string;
+  limitForms: Array<IdentityAgentActionLimitForm | string>;
+  risk: IdentityAgentActionRisk | string;
+  reversible: boolean;
+  catalogVersion: number;
+}
+
 export interface IdentityAgentVerification {
   verificationId: string;
   /** Read later through the fraud decision path. */
@@ -8620,11 +9160,131 @@ export interface IdentityAgentVerification {
   surface: IdentityAgentSurface;
   agent: IdentityAgentEvidence;
   mandateConsumption: IdentityAgentMandateConsumption;
+  mandateReservation?: IdentityAgentMandateReservation;
+  action?: IdentityAgentActionEvidence;
   proof: IdentityAgentProof;
+  /**
+   * True when the agent's verified signature covers `content-digest` and that
+   * digest equals your `bodyDigest`: the body you received is the one the
+   * agent signed. Missing in answers of older gateways.
+   */
+  bodyBound?: boolean;
+  /** Only with `bodyBound: true`. */
+  bodyDigestAlgorithm?: IdentityAgentContentDigestAlgorithm | string;
+  /** Only when you chose an agent policy in the panel. Advice; your own rule decides and Lunixi never acts on it. */
+  recommendation?: IdentityAgentRecommendation;
   computedAt: string;
   expiresAt: string;
   /** True when the same `idempotencyKey` was answered before (the content is the first answer). */
   replayed: boolean;
+}
+
+/** Answer of `commitReservation` / `releaseReservation`. `applied: false` is an answer, not an error. */
+export interface IdentityAgentReservationStep {
+  mandateId: string;
+  reservationId: string;
+  outcome: IdentityAgentReservationOutcome | string;
+  applied: boolean;
+  replayed: boolean;
+  reservationStatus: IdentityAgentReservationStatus | string;
+  releaseReason?: 'requested' | 'expired' | 'subject_erased' | string;
+  status: IdentityAgentMandateStatus | string;
+  /** Minor-unit integer strings. */
+  consumedTotal: string;
+  consumedCount: number;
+  availableTotal: string;
+  /** Present (true) when the hold asks for the user's confirmation. */
+  confirmationRequired?: true;
+  /** Whether a verified user confirmation is recorded on the hold (by `confirmReservation` or a commit with `confirmation`). Every step answer carries it. */
+  userConfirmed: boolean;
+  /** With `outcome: 'confirmation_invalid'`: why the confirmation was not accepted. */
+  confirmationReason?: IdentityAgentConfirmationReasonCode | string;
+}
+
+/** One hold of `agentMandates.listReservations`. */
+export interface IdentityAgentMandateReservationItem {
+  id: string;
+  /** An open hold past its expiry reads `expired`. */
+  status: IdentityAgentReservationStatus | string;
+  releaseReason: 'requested' | 'expired' | 'subject_erased' | string | null;
+  action: string | null;
+  toolName: string | null;
+  /** Minor-unit integer string; null for an action without an amount. */
+  amount: string | null;
+  currency: string | null;
+  confirmationRequired: boolean;
+  userConfirmed: boolean;
+  createdAt: string;
+  expiresAt: string;
+  committedAt: string | null;
+  releasedAt: string | null;
+}
+
+/** The durable record of one agent verification. No signature headers, customer references or digests of them. */
+export interface IdentityAgentVerificationRecord {
+  verificationId: string;
+  snapshotId: string;
+  surface: IdentityAgentSurface | string;
+  createdAt: string;
+  computedAt: string;
+  classification: IdentityAgentClassification | string;
+  declaredBy: string;
+  verificationOutcome: string;
+  verificationPath: string | null;
+  agent: { issuerId: string | null; actorId: string | null; keyId: string | null; family: string | null };
+  reasonCodes: string[];
+  proofPresent: boolean;
+  signatureVerified: boolean;
+  replayProtected: boolean;
+  bodyBound: boolean;
+  bodyDigestAlgorithm: IdentityAgentContentDigestAlgorithm | string | null;
+  toolName: string | null;
+  productContext: string;
+  action: string | null;
+  argumentsDigest: string | null;
+  /** Minor-unit integer string. */
+  amount: string | null;
+  currency: string | null;
+  mandate: { mandateId: string | null; status: string; reason: string | null; confirmationRequired: boolean };
+  consumption: { requested: boolean; performed: boolean; outcome: string | null; skippedReason: string | null };
+  reservation: { requested: boolean; performed: boolean; outcome: string | null; skippedReason: string | null; reservationId: string | null };
+  /** Null when no agent policy was chosen at the time. `wouldDecide*` only under `observe`. */
+  recommendation: {
+    decision: IdentityAgentRecommendationDecision | string;
+    reasonCodes: string[];
+    policy: IdentityAgentPolicyPreset | string;
+    policyVersion: number;
+    wouldDecide: IdentityAgentRecommendationDecision | string | null;
+    wouldDecideReasonCodes: string[] | null;
+  } | null;
+  subjectErased: boolean;
+}
+
+export interface IdentityAgentVerificationFilters {
+  /** 1-100, default 25. */
+  limit?: number;
+  cursor?: string;
+  classification?: IdentityAgentClassification;
+  mandateId?: string;
+  action?: string;
+  recommendation?: IdentityAgentRecommendationDecision;
+  /** ISO 8601 or `Date`, inclusive. */
+  createdFrom?: string | Date;
+  createdTo?: string | Date;
+}
+
+export interface IdentityAgentPolicyEntry {
+  preset: IdentityAgentPolicyPreset | string;
+  version: number;
+  changedBy: string;
+  changedAt: string;
+}
+
+/** `policy` is null when none was chosen (then `verify` answers without a recommendation). */
+export interface IdentityAgentPolicy {
+  policy: IdentityAgentPolicyEntry | null;
+  /** Newest first. */
+  history: IdentityAgentPolicyEntry[];
 }
 
 /** `client.identity.agents`. */
@@ -8632,6 +9292,71 @@ export class IdentityAgentsClient {
   constructor(api: ApiClient);
   /** Evidence only; an unverified agent is an answer, not an error. */
   verify(request: IdentityAgentVerifyRequest): Promise<IdentityAgentVerification>;
+  /** Confirms a hold of `verify({ reserve: true })`. Not found throws `ApiError` 404 `identity.agent_mandate.reservation_not_found`. */
+  commitReservation(
+    reservationId: string,
+    options: {
+      amount?: string;
+      argumentsDigest?: string;
+      idempotencyKey: string;
+      /** The user's passkey assertion, when the hold asks for one and was not confirmed with `confirmReservation`. */
+      confirmation?: IdentityAgentConfirmation;
+    },
+  ): Promise<IdentityAgentReservationStep>;
+  /** Gives a hold back; a confirmed hold is never given back. */
+  releaseReservation(reservationId: string, options: { idempotencyKey: string }): Promise<IdentityAgentReservationStep>;
+  /**
+   * Verifies the user's passkey confirmation of an open hold before your tool runs and records it; the hold stays
+   * open (commit it without an assertion, or release it). `outcome`: `confirmed` (an already confirmed hold answers
+   * `confirmed` with `applied: false`), `confirmation_invalid`, `reservation_expired`, `reservation_committed`,
+   * `reservation_released`. Not found throws `ApiError` 404 `identity.agent_mandate.reservation_not_found`.
+   */
+  confirmReservation(
+    reservationId: string,
+    options: { confirmation: IdentityAgentConfirmation; idempotencyKey: string },
+  ): Promise<IdentityAgentReservationStep>;
+  /** A single-use challenge bound to this open hold. 404 `reservation_not_found`, 409 `reservation_not_open`. */
+  createReservationConfirmationChallenge(reservationId: string): Promise<IdentityAgentConfirmationChallenge>;
+  /** The durable record of your agent verifications, newest first. */
+  listVerifications(filters?: IdentityAgentVerificationFilters): Promise<ProductPage<IdentityAgentVerificationRecord>>;
+  /** Not found throws `ApiError` 404 `identity.agent_verification.not_found`. */
+  getVerification(verificationId: string): Promise<IdentityAgentVerificationRecord>;
+  /** The agent policy chosen in the panel. Read only. */
+  getPolicy(): Promise<IdentityAgentPolicy>;
+}
+
+export interface IdentityAgentMandateActionRule {
+  /** `<family>.<type>` or `custom:<name>`. */
+  code: string;
+  /** Only for an action outside the catalog; otherwise the server uses the most cautious attributes. */
+  attributes?: {
+    nature?: IdentityAgentActionNature;
+    /** 1-4 entries. */
+    limitForms?: IdentityAgentActionLimitForm[];
+    risk?: IdentityAgentActionRisk;
+    reversible?: boolean;
+  };
+  /** Amounts are minor-unit integer strings in the mandate currency. */
+  limits?: {
+    perTransactionMax?: string;
+    totalMax?: string;
+    /** 1-1,000,000. */
+    maxCount?: number;
+    /** At least one member; `accountRefs` 1-50, `lookbackDays` 1-3660. */
+    dataScope?: { accountRefs?: string[]; lookbackDays?: number };
+    /** At least one member; each list 1-50 references. */
+    allowList?: { recipientRefs?: string[]; instrumentRefs?: string[]; institutionRefs?: string[] };
+  };
+  /** The evidence asks for user confirmation for this action. */
+  requiresConfirmation?: boolean;
+}
+
+export interface IdentityAgentMandateVelocityRule {
+  /** Sliding window in seconds, 60-2,678,400. */
+  windowSeconds: number;
+  /** Minor-unit integer string. At least one of `maxAmount` / `maxCount`. */
+  maxAmount?: string;
+  maxCount?: number;
 }
 
 export interface IdentityAgentMandateCreateRequest {
@@ -8645,19 +9370,35 @@ export interface IdentityAgentMandateCreateRequest {
   validFrom?: string | Date;
   /** ISO 8601; at most 366 days after `validFrom`. */
   validUntil: string | Date;
+  /** 1-50 allowed action types, each code once. Without it every action is covered as before. */
+  actions?: IdentityAgentMandateActionRule[];
+  /** 1-50 allowed tool names. */
+  tools?: string[];
+  /** The host the agent's request must reach (at most 260 characters). */
+  audience?: string;
+  /** 1-5 limits per time window, each window once. */
+  velocity?: IdentityAgentMandateVelocityRule[];
+  /** Minor-unit integer string (`"0"` allowed): above it the evidence asks for user confirmation. */
+  confirmationAbove?: string;
+  /** The user's passkey assertion for a challenge of `createConfirmationChallenge` made with the same body. */
+  confirmation?: IdentityAgentConfirmation;
 }
 
 export interface IdentityAgentMandate {
   id: string;
   status: IdentityAgentMandateStatus | string;
-  subject: { type: string; hash: string };
+  /** `hash` is null after the customer's data was erased (the mandate is then revoked). */
+  subject: { type: string; hash: string | null };
+  /** Only when the customer's data was erased. */
+  subjectErasedAt?: string;
   agent: { issuerId: string; actorId: string | null };
   limits: { perTransactionMax: string; totalMax: string; currency: string; maxCount: number | null };
   scope: { productContexts: string[] | null; recipientHashes: string[] | null };
   usage: { consumedTotal: string; consumedCount: number; remainingTotal: string };
   validFrom: string;
   validUntil: string;
-  userConfirmation: { method: 'none' | 'passkey' | string; confirmed: boolean };
+  /** `confirmedAt` and `credentialIdHash` (a keyed hash, never the credential id) only when `confirmed` is true. */
+  userConfirmation: { method: 'none' | 'passkey' | string; confirmed: boolean; confirmedAt?: string; credentialIdHash?: string };
   /** SHA-256 (hex) of the signed content. */
   documentDigest: string;
   signingAlg: string;
@@ -8668,17 +9409,89 @@ export interface IdentityAgentMandate {
   createdBy: string;
   createdAt: string;
   revokedAt: string | null;
+  /** The fields below are present only when the mandate has them. References come back as keyed hashes. */
+  actions?: JsonObject[];
+  tools?: string[];
+  audience?: string;
+  velocity?: IdentityAgentMandateVelocityRule[];
+  confirmationAbove?: string;
+  actionCatalogVersion?: number;
+  /** Per action code: `{ consumedTotal, consumedCount }`. */
+  actionUsage?: Record<string, { consumedTotal: string; consumedCount: number }>;
 }
 
 /** `client.identity.agentMandates`. A missing (or another merchant's) mandate throws `ApiError` `identity.agent_mandate.not_found`. */
 export class IdentityAgentMandatesClient {
   constructor(api: ApiClient);
+  /** A confirmation that is not accepted throws `ApiError` 400 `identity.agent_mandate.confirmation_invalid`. */
   create(request: IdentityAgentMandateCreateRequest): Promise<IdentityAgentMandate>;
+  /** A single-use challenge bound to the create body you are about to send (`confirmation` is not sent). */
+  createConfirmationChallenge(createRequest: IdentityAgentMandateCreateRequest): Promise<IdentityAgentConfirmationChallenge>;
   get(mandateId: string): Promise<IdentityAgentMandate>;
   /** Newest first; keyset cursor. */
   list(filters?: { limit?: number; cursor?: string; status?: IdentityAgentMandateStatus }): Promise<ProductPage<IdentityAgentMandate>>;
   iterate(filters?: { limit?: number; cursor?: string; status?: IdentityAgentMandateStatus }): AsyncGenerator<IdentityAgentMandate, void, unknown>;
   revoke(mandateId: string, options?: { reason?: string }): Promise<IdentityAgentMandate>;
+  /** The holds of a mandate, newest first. */
+  listReservations(
+    mandateId: string,
+    filters?: { limit?: number; cursor?: string; status?: 'reserved' | 'committed' | 'released' | 'expired' },
+  ): Promise<ProductPage<IdentityAgentMandateReservationItem>>;
+}
+
+/** A public JWK. Private members are refused. */
+export interface IdentityAgentConfirmationPublicKey {
+  kty: 'EC' | 'RSA' | 'OKP';
+  crv?: 'P-256' | 'Ed25519';
+  x?: string;
+  y?: string;
+  n?: string;
+  e?: string;
+  alg?: string;
+  use?: 'sig';
+  kid?: string;
+}
+
+export interface IdentityAgentConfirmationKeyRegisterRequest {
+  subject: { type: 'account'; id: string };
+  /** The passkey's raw id, base64url. */
+  credentialId: string;
+  /** ES256: EC P-256 `x`/`y`; RS256: RSA `n`/`e`; EdDSA: OKP Ed25519 `x`. */
+  publicKey: IdentityAgentConfirmationPublicKey;
+  algorithm: IdentityAgentConfirmationAlgorithm;
+  /** The domain the passkey belongs to; one of your registered domains. */
+  rpId: string;
+}
+
+/** A registered key. The public key and the raw credential id are never returned. */
+export interface IdentityAgentConfirmationKey {
+  id: string;
+  status: IdentityAgentConfirmationKeyStatus | string;
+  /** `hash` and `credentialIdHash` are null after the customer's data was erased. */
+  subject: { type: string; hash: string | null };
+  credentialIdHash: string | null;
+  algorithm: IdentityAgentConfirmationAlgorithm | string;
+  rpId: string;
+  createdBy: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+/** `client.identity.agentConfirmationKeys`. Another merchant's key answers as not found. */
+export class IdentityAgentConfirmationKeysClient {
+  constructor(api: ApiClient);
+  /** 409 `already_registered`, 400 `rp_id_not_registered`. */
+  register(request: IdentityAgentConfirmationKeyRegisterRequest): Promise<IdentityAgentConfirmationKey>;
+  /** The customer id travels in the body, never in the URL. */
+  list(request: {
+    subject: { type: 'account'; id: string };
+    status?: IdentityAgentConfirmationKeyStatus;
+    limit?: number;
+    cursor?: string;
+  }): Promise<ProductPage<IdentityAgentConfirmationKey>>;
+  /** Idempotent. Not found throws `ApiError` 404 `identity.agent_confirmation_key.not_found`. */
+  revoke(keyId: string): Promise<IdentityAgentConfirmationKey>;
 }
 
 // ── Agent guard (MCP tool handlers) ─────────────────────────────────────────
@@ -8688,13 +9501,18 @@ export const AGENT_GUARD_OUTCOMES: readonly AgentGuardOutcome[];
 
 export interface AgentGuardDecisionValue {
   readonly outcome: AgentGuardOutcome;
+  /** The first reason code, or null. */
   readonly reason?: string | null;
+  /** Every reason code (empty for allow). */
+  readonly reasonCodes?: readonly string[];
+  /** Set by the observe policy: what strict would have decided. */
+  readonly observed?: { readonly outcome: AgentGuardOutcome; readonly reasonCodes: readonly string[] };
 }
 
 export const AgentGuardDecision: {
   allow(): AgentGuardDecisionValue;
-  deny(reason?: string): AgentGuardDecisionValue;
-  requireConfirmation(reason?: string): AgentGuardDecisionValue;
+  deny(reasons?: string | readonly string[]): AgentGuardDecisionValue;
+  requireConfirmation(reasons?: string | readonly string[]): AgentGuardDecisionValue;
 };
 
 export interface AgentProof {
@@ -8750,9 +9568,22 @@ export class AgentGuardRejectedError extends LunixiError {
   readonly outcome: 'deny' | 'require_confirmation';
   /** The policy's reason, or `verify_unavailable` / `verify_rejected`. */
   readonly reason: string | null;
-  readonly evidence: AgentGuardEvidence | null;
+  /** Every reason code; `reason` is the first. */
+  readonly reasonCodes: readonly string[];
+  /** `withAgentGuard`: what the policy saw. `guardAgentTool`: the verification and the tool's mapping (no argument values). */
+  readonly evidence: AgentGuardEvidence | AgentToolRejectionEvidence | null;
 }
 
+export interface AgentToolRejectionEvidence {
+  readonly verification: IdentityAgentVerification | null;
+  readonly toolName: string;
+  readonly action: string;
+  readonly kind: AgentToolKind;
+  /** The mapping field of an unusable tool argument (`arguments_invalid`), never its value. */
+  readonly argumentField: string | null;
+}
+
+/** @deprecated Use `guardAgentTool`: it holds the mandate until your tool succeeded and ships ready policies. */
 export function withAgentGuard<Args = unknown, Ctx = unknown, Result = unknown, Rejected = never>(
   handler: (args: Args, callContext: Ctx, guard: AgentGuardContext) => Result | Promise<Result>,
   options: AgentGuardOptions<Args, Ctx, Rejected>,
@@ -8772,10 +9603,398 @@ export function streamableHttpProofExtractor<Ctx = { request?: AgentGuardHttpReq
   request?: (callContext: Ctx) => AgentGuardHttpRequest | null | undefined;
   /** The host the agent addressed, when a proxy rewrites `Host`. */
   authority?: string;
+  /**
+   * The request body exactly as received (synchronously), or null. With a
+   * `Content-Digest` header, `bodyDigest` is computed from it.
+   */
+  rawBody?: (callContext: Ctx) => string | Uint8Array | ArrayBuffer | null | undefined;
 }): (callContext: Ctx) => AgentProof;
 
 /** stdio has no HTTP layer: the proof is always null. */
 export function stdioProofExtractor(): (callContext?: unknown) => AgentProof;
+
+// ── Agent guard v2: tool mappings, ready policies, gate ─────────────────────
+
+export type AgentToolKind = 'money_movement' | 'commitment' | 'setting_change' | 'data_read';
+export const AGENT_TOOL_KINDS: readonly AgentToolKind[];
+export const AGENT_TOOL_AMOUNT_FORMATS: readonly ['minor', 'decimal'];
+
+/** A dotted path into the tool arguments (`'amount'`, `'payment.amount'`, `'lines.0.amount'`) or a function. */
+export type AgentToolAccessor<Args = any, Ctx = any> = string | ((args: Args, callContext: Ctx) => unknown);
+
+export interface AgentToolMappingSpec<Args = any, Ctx = any> {
+  /** Sent as the verification context; checked against the mandate's `tools`. */
+  toolName: string;
+  /** `<family>.<type>` (`IDENTITY_AGENT_ACTIONS`) or `custom:<name>`. */
+  action: string;
+  /** Stated by you; the SDK has no per-code table. */
+  kind: AgentToolKind;
+  amount?: AgentToolAccessor<Args, Ctx>;
+  /** `minor` (default): a canonical minor-unit string. `decimal`: a decimal string converted exactly with the currency's exponent. */
+  amountFormat?: 'minor' | 'decimal';
+  currency?: AgentToolAccessor<Args, Ctx>;
+  recipientRef?: AgentToolAccessor<Args, Ctx>;
+  accountRef?: AgentToolAccessor<Args, Ctx>;
+  instrumentRef?: AgentToolAccessor<Args, Ctx>;
+  institutionRef?: AgentToolAccessor<Args, Ctx>;
+  lookbackDays?: AgentToolAccessor<Args, Ctx>;
+  /** Your customer id; prefer a function reading your own session. */
+  subjectRef?: AgentToolAccessor<Args, Ctx>;
+  mandateId?: AgentToolAccessor<Args, Ctx>;
+  productContext?: IdentityAgentProductContext;
+}
+
+/** A checked, frozen mapping. */
+export type AgentToolMapping<Args = any, Ctx = any> = Readonly<AgentToolMappingSpec<Args, Ctx> & { amountFormat: 'minor' | 'decimal' }>;
+
+/** One tool call read through its mapping (null: not there). */
+export interface AgentToolCall {
+  readonly toolName: string;
+  readonly action: string;
+  readonly kind: AgentToolKind;
+  readonly productContext: IdentityAgentProductContext | null;
+  /** Minor-unit integer string. */
+  readonly amount: string | null;
+  readonly currency: string | null;
+  readonly recipientRef: string | null;
+  readonly accountRef: string | null;
+  readonly instrumentRef: string | null;
+  readonly institutionRef: string | null;
+  readonly lookbackDays: number | null;
+  readonly subjectRef: string | null;
+  readonly mandateId: string | null;
+}
+
+/** A tool argument the agent sent cannot be used; the guard refuses the call with `arguments_invalid`. */
+export class AgentGuardArgumentError extends LunixiError {
+  /** The mapping field (`amount`, `currency`, …), never the value. */
+  readonly field: string;
+}
+
+export function defineAgentToolMapping<Args = any, Ctx = any>(spec: AgentToolMappingSpec<Args, Ctx>): AgentToolMapping<Args, Ctx>;
+export function extendAgentToolMapping<Args = any, Ctx = any>(
+  base: AgentToolMapping, overrides: Partial<AgentToolMappingSpec<Args, Ctx>>,
+): AgentToolMapping<Args, Ctx>;
+export function isAgentToolMapping(value: unknown): value is AgentToolMapping;
+export function readAgentToolCall(mapping: AgentToolMapping, args: unknown, callContext?: unknown): Promise<AgentToolCall>;
+/** Exact minor units from a minor-unit or decimal string; throws `AgentGuardArgumentError` (field `amount`). */
+export function toMinorAmount(value: unknown, currency: string, format?: 'minor' | 'decimal'): string;
+
+/** `client.payments.createIntent`: `amount`, `currency`. Action `payment.card`. */
+export const paymentToolMapping: AgentToolMapping;
+/** `client.wallet.payments.request`: `amount`, `currency`. Action `payment.wallet`. */
+export const walletPaymentToolMapping: AgentToolMapping;
+/** `client.wallet.transfers.initiateW2W`: `amount`, `currency`, `destinationWalletNo` / `destinationPhone`, `sourceWalletAccountId`. Action `wallet.transfer`. */
+export const walletTransferToolMapping: AgentToolMapping;
+/** `client.wallet.transfers.initiateW2Iban`: `amount`, `currency`, `iban`, `sourceWalletAccountId`. Action `wallet.withdraw_iban`. */
+export const walletIbanPayoutToolMapping: AgentToolMapping;
+/** `client.wallet.topups.startCard`: `amount`, `currency`, `creditWalletAccountId`. Action `wallet.top_up`. */
+export const walletTopUpToolMapping: AgentToolMapping;
+/** `client.payments.refund`: `amount`, plus a `currency` argument of your tool. Action `custom:payment_refund`. */
+export const refundToolMapping: AgentToolMapping;
+
+type AgentToolTemplateSpec<K extends keyof AgentToolMappingSpec> =
+  Omit<AgentToolMappingSpec, 'kind' | 'action' | K> & Required<Pick<AgentToolMappingSpec, K>> & {
+    action?: string;
+    kind?: AgentToolKind;
+  };
+
+/** Default action `transfer.fast`, kind `money_movement`. */
+export function bankTransferToolTemplate(spec: AgentToolTemplateSpec<'toolName' | 'amount' | 'currency' | 'recipientRef'>): AgentToolMapping;
+/** Default action `card.usage_settings_change`, kind `setting_change`. */
+export function cardSettingToolTemplate(spec: AgentToolTemplateSpec<'toolName' | 'instrumentRef'>): AgentToolMapping;
+/** Default action `loan.drawdown`, kind `commitment`. */
+export function loanToolTemplate(spec: AgentToolTemplateSpec<'toolName' | 'amount' | 'currency'>): AgentToolMapping;
+/** Default action `investment.fund_trade`, kind `money_movement`. */
+export function investmentOrderToolTemplate(spec: AgentToolTemplateSpec<'toolName' | 'amount' | 'currency' | 'instrumentRef'>): AgentToolMapping;
+/** Default action `account.transactions_read`, kind `data_read`. */
+export function accountReadToolTemplate(spec: AgentToolTemplateSpec<'toolName' | 'accountRef'>): AgentToolMapping;
+
+/** The hold made for one call. `held` is true only while it is open. */
+export interface AgentGuardReservation {
+  readonly requested: boolean;
+  readonly held: boolean;
+  readonly reservationId: string | null;
+  readonly expiresAt: string | null;
+  readonly skippedReason: IdentityAgentConsumptionSkipReason | string | null;
+  readonly outcome: string | null;
+  readonly status: IdentityAgentReservationStatus | string | null;
+}
+
+/** What a policy sees. */
+export interface AgentPolicyContext {
+  readonly verification: IdentityAgentVerification;
+  readonly call: AgentToolCall;
+  readonly reservation: AgentGuardReservation;
+  readonly transport: 'http' | 'stdio';
+  readonly proofPresented: boolean;
+  /** The server's recommendation (only when you chose an agent policy in the panel), else null. Read only; the ready policies do not use it. */
+  readonly recommendation: Readonly<IdentityAgentRecommendation> | null;
+}
+
+/** What `onConfirmationRequired` sees: the policy context, the decision and the hold to confirm. */
+export interface AgentConfirmationContext extends AgentPolicyContext {
+  readonly decision: AgentGuardDecisionValue;
+  /** The hold the user confirms: ask `identity.agents.createReservationConfirmationChallenge(reservationId)`. */
+  readonly reservationId: string;
+}
+
+export type AgentGuardPolicy = (ctx: AgentPolicyContext) => AgentGuardDecisionValue | Promise<AgentGuardDecisionValue>;
+export type AgentGuardPolicyName = 'strict' | 'balanced' | 'observe';
+
+export const AgentGuardReasonCode: {
+  readonly AGENT_PROOF_MISSING: 'agent_proof_missing';
+  readonly AGENT_VERIFICATION_FAILED: 'agent_verification_failed';
+  readonly AGENT_NOT_VERIFIED: 'agent_not_verified';
+  readonly MANDATE_MISSING: 'mandate_missing';
+  readonly MANDATE_NOT_FOUND: 'mandate_not_found';
+  readonly RESERVATION_NOT_HELD: 'reservation_not_held';
+  readonly CONFIRMATION_REQUIRED: 'confirmation_required';
+  readonly CONFIRMATION_INVALID: 'confirmation_invalid';
+  readonly CONFIRMATION_UNSETTLED: 'confirmation_unsettled';
+  readonly ARGUMENTS_INVALID: 'arguments_invalid';
+  readonly VERIFY_UNAVAILABLE: 'verify_unavailable';
+  readonly VERIFY_REJECTED: 'verify_rejected';
+};
+
+export function strictAgentPolicy(ctx: AgentPolicyContext): AgentGuardDecisionValue;
+export function balancedAgentPolicy(ctx: AgentPolicyContext): AgentGuardDecisionValue;
+export function observeAgentPolicy(ctx: AgentPolicyContext): AgentGuardDecisionValue;
+export const agentGuardPolicies: Readonly<Record<AgentGuardPolicyName, AgentGuardPolicy>>;
+
+export interface AgentGuardCallKeys {
+  /** `agk2_` + 64 hex: reuse it for what your tool starts. */
+  readonly call: string;
+  readonly verify: string;
+  readonly confirm: string;
+  readonly commit: string;
+  readonly release: string;
+}
+export function agentGuardCallKeys(input: { toolName: string; requestId: string; argumentsDigest: string }): AgentGuardCallKeys;
+
+export const AgentGuardAuditEvent: {
+  readonly DECISION: 'decision';
+  readonly CONFIRMED: 'confirmed';
+  readonly CONFIRM_FAILED: 'confirm_failed';
+  readonly COMMITTED: 'committed';
+  readonly COMMIT_FAILED: 'commit_failed';
+  readonly RELEASED: 'released';
+  readonly RELEASE_FAILED: 'release_failed';
+};
+export const AGENT_GUARD_FAIL_OPEN_KINDS: readonly ['data_read'];
+
+/** An audit event: ids, decision, reason codes and timings; never argument values, references or signature headers. */
+export interface AgentGuardAuditRecord {
+  readonly event: 'decision' | 'confirmed' | 'confirm_failed' | 'committed' | 'commit_failed' | 'released' | 'release_failed';
+  readonly toolName: string;
+  readonly action: string;
+  readonly kind: AgentToolKind;
+  readonly policy: AgentGuardPolicyName | 'custom';
+  /** The call's `agk2_` key (null when the arguments could not be digested). */
+  readonly callKey: string | null;
+  readonly verificationId: string | null;
+  readonly reservationId: string | null;
+  /** `decision`: the final outcome. `committed` / `released` / `*_failed`: the server's step outcome, when there was an answer. */
+  readonly outcome?: string | null;
+  readonly reasonCodes?: readonly string[];
+  readonly observed?: { readonly outcome: AgentGuardOutcome; readonly reasonCodes: readonly string[] };
+  readonly failedOpen?: true;
+  readonly confirmed?: true;
+  readonly replayed?: boolean;
+  readonly reservationHeld?: boolean;
+  readonly argumentField?: string;
+  /** `released` / `release_failed`. */
+  readonly cause?: 'denied' | 'confirmation_missing' | 'tool_failed' | 'abandoned';
+  /** `confirm_failed` / `commit_failed` with outcome `confirmation_invalid`: why the confirmation was not accepted. */
+  readonly confirmationReason?: string;
+  readonly attempts?: number;
+  readonly error?: { readonly statusCode: number; readonly code: string | null };
+  readonly timings: Readonly<Record<string, number>>;
+}
+
+export interface AgentGateOptions<Args = any, Ctx = any> {
+  identity: LunixiClient | IdentityClient | IdentityAgentsClient;
+  mapping: AgentToolMapping<Args, Ctx>;
+  /** Required: there is no default. */
+  policy: AgentGuardPolicyName | AgentGuardPolicy;
+  /** The same for a retry of the same call (for example your order reference). */
+  requestId(callContext: Ctx, args: Args): string | Promise<string>;
+  /** Default `streamableHttpProofExtractor()`. */
+  extractProof?(callContext: Ctx): AgentProof | Promise<AgentProof>;
+  surface?: IdentityAgentSurface;
+  /** 10-900; the server default when not given. */
+  reserveTtlSeconds?: number;
+  /** Allow these kinds while the verification is unavailable. Only `data_read`. Default none (fail closed). */
+  failOpenFor?: ReadonlyArray<'data_read'>;
+  /**
+   * Called when the policy asks for the user's confirmation and the call holds
+   * the mandate. Return the user's passkey assertion for a challenge of
+   * `identity.agents.createReservationConfirmationChallenge(ctx.reservationId)`,
+   * or null to refuse. It is sent with `agents.confirmReservation` before your
+   * tool runs; the tool runs only when the answer is `confirmed`. The hold is then
+   * committed after the tool succeeded, or released when it failed.
+   */
+  onConfirmationRequired?(ctx: AgentConfirmationContext):
+    IdentityAgentConfirmation | null | undefined | Promise<IdentityAgentConfirmation | null | undefined>;
+  onAudit?(event: AgentGuardAuditRecord): void | Promise<void>;
+  /** 1-5, default 3 (only network, timeout, 5xx and 429 are retried). */
+  commitAttempts?: number;
+  /** 0-5000, default 200 (multiplied by the attempt number). */
+  commitRetryDelayMs?: number;
+}
+
+export interface AgentGateCommitResult {
+  /** `confirmation_rejected`: the server answered `confirmation_required` or `confirmation_invalid` (the hold stays open until it expires). */
+  readonly status: 'committed' | 'commit_failed' | 'confirmation_rejected' | 'not_held';
+  readonly attempts: number;
+  readonly outcome?: string | null;
+  readonly confirmationReason?: string | null;
+  readonly error?: { readonly statusCode: number; readonly code: string | null };
+}
+
+export interface AgentGateReleaseResult {
+  readonly status: 'released' | 'not_released' | 'release_failed' | 'not_held';
+  readonly outcome?: string | null;
+  readonly error?: { readonly statusCode: number; readonly code: string | null };
+}
+
+export interface AgentGateHandle {
+  readonly outcome: AgentGuardOutcome;
+  readonly reason: string | null;
+  readonly reasonCodes: readonly string[];
+  readonly observed: { readonly outcome: AgentGuardOutcome; readonly reasonCodes: readonly string[] } | null;
+  /** Allowed without evidence because the verification was unavailable (`failOpenFor`). */
+  readonly failedOpen: boolean;
+  /** Allowed after the server accepted the confirmation `onConfirmationRequired` returned (`confirmReservation` answered `confirmed`). */
+  readonly confirmed: boolean;
+  readonly verification: IdentityAgentVerification | null;
+  readonly verifyError: { readonly statusCode: number; readonly code: string | null } | null;
+  readonly call: AgentToolCall | null;
+  readonly transport: 'http' | 'stdio' | null;
+  readonly reservation: AgentGuardReservation;
+  readonly keys: AgentGuardCallKeys | null;
+  readonly argumentError: { readonly field: string } | null;
+  /** Only for an allowed call; never throws for an API failure. */
+  commit(): Promise<AgentGateCommitResult>;
+  /** Never throws for an API failure; the hold expires by itself. */
+  release(cause?: 'denied' | 'confirmation_missing' | 'tool_failed' | 'abandoned'): Promise<AgentGateReleaseResult>;
+}
+
+export interface AgentGate<Args = any, Ctx = any> {
+  begin(args: Args, callContext: Ctx): Promise<AgentGateHandle>;
+  readonly mapping: AgentToolMapping<Args, Ctx>;
+  readonly policy: AgentGuardPolicyName | 'custom';
+}
+
+export function createAgentGate<Args = any, Ctx = any>(options: AgentGateOptions<Args, Ctx>): AgentGate<Args, Ctx>;
+
+export interface AgentToolGuardContext {
+  /** Reuse it as the idempotency key of what your tool starts. */
+  readonly idempotencyKey: string;
+  readonly verification: IdentityAgentVerification | null;
+  readonly call: AgentToolCall;
+  readonly reasonCodes: readonly string[];
+  readonly confirmed: boolean;
+}
+
+export interface GuardAgentToolOptions<Args = any, Ctx = any, Rejected = never> extends AgentGateOptions<Args, Ctx> {
+  /** Return a value instead of throwing `AgentGuardRejectedError`. */
+  onReject?(error: AgentGuardRejectedError, args: Args, callContext: Ctx): Rejected | Promise<Rejected>;
+}
+
+export function guardAgentTool<Args = any, Ctx = any, Result = unknown, Rejected = never>(
+  handler: (args: Args, callContext: Ctx, guard: AgentToolGuardContext) => Result | Promise<Result>,
+  options: GuardAgentToolOptions<Args, Ctx, Rejected>,
+): (args: Args, callContext: Ctx) => Promise<Result | Rejected>;
+
+// ── Agent MCP gate (proxy in front of an MCP server) ────────────────────────
+
+/** `{ header }`, `{ argument }` (dotted path), `{ meta }` (a `_meta` key), or a function in a .js configuration. */
+export type AgentMcpGateSource =
+  | { header: string }
+  | { argument: string }
+  | { meta: string }
+  | ((args: any, callContext: AgentMcpGateCallContext) => unknown);
+
+export interface AgentMcpGateCallContext {
+  readonly request: { readonly method: string; readonly url: string; readonly headers: Record<string, string | string[] | undefined> };
+  readonly authority: string;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly meta: Record<string, unknown>;
+  readonly sessionId: string | null;
+  readonly rpcId: string | number;
+}
+
+export type AgentMcpGateEnvReference = { fromEnv: string };
+
+export interface AgentMcpGateToolConfig {
+  action: string;
+  kind: AgentToolKind;
+  amount?: string | AgentMcpGateSource;
+  amountFormat?: 'minor' | 'decimal';
+  currency?: string | AgentMcpGateSource;
+  recipientRef?: string | AgentMcpGateSource;
+  accountRef?: string | AgentMcpGateSource;
+  instrumentRef?: string | AgentMcpGateSource;
+  institutionRef?: string | AgentMcpGateSource;
+  lookbackDays?: string | AgentMcpGateSource;
+  productContext?: string;
+  subjectRef?: AgentMcpGateSource | AgentMcpGateSource[];
+  mandateId?: AgentMcpGateSource | AgentMcpGateSource[];
+}
+
+export interface AgentMcpGateConfig {
+  listen: { host?: string; port: number; path?: string };
+  publicAuthority: string | string[];
+  trustedProxy?: { addresses: string[]; hostHeader?: string };
+  allowedOrigins?: string[];
+  upstream:
+    | { type: 'http'; url: string; headers?: Record<string, AgentMcpGateEnvReference>; allowPlainHttp?: boolean }
+    | { type: 'stdio'; command: string; args?: string[]; cwd?: string; env?: Record<string, AgentMcpGateEnvReference>; inheritEnv?: string[]; stderr?: 'inherit' | 'ignore' };
+  policy: AgentGuardPolicyName | AgentGuardPolicy;
+  failOpenFor?: Array<'data_read'>;
+  reserveTtlSeconds?: number;
+  customer?: { subjectRef?: AgentMcpGateSource | AgentMcpGateSource[]; mandateId?: AgentMcpGateSource | AgentMcpGateSource[] };
+  requestId?: AgentMcpGateSource;
+  tools: Record<string, AgentMcpGateToolConfig>;
+  filterToolsList?: boolean;
+  forwardRequestHeaders?: string[];
+  forwardResponseHeaders?: string[];
+  timeouts?: Partial<Record<'headersMs' | 'requestMs' | 'keepAliveMs' | 'upstreamHeadersMs' | 'toolCallMs' | 'verifyMs' | 'shutdownMs', number>>;
+  limits?: Partial<Record<'maxBodyBytes' | 'maxHeaderBytes' | 'maxResultBytes', number>>;
+}
+
+export interface AgentMcpGateRuntime {
+  /** A LunixiClient (or client.identity / client.identity.agents). Default: built from LUNIXI_* variables. */
+  identity?: unknown;
+  env?: Record<string, string | undefined>;
+  writeLog?(line: string): void;
+  onFatal?(event: { reason: 'upstream_exited'; code: number | null; signal: string | null }): void;
+}
+
+export interface AgentMcpGate {
+  listen(): Promise<{ host: string; port: number; path: string }>;
+  close(): Promise<void>;
+  handleRequest(req: import('http').IncomingMessage, res: import('http').ServerResponse): Promise<void>;
+  readonly settings: unknown;
+}
+
+export function createAgentMcpGate(config: AgentMcpGateConfig, runtime?: AgentMcpGateRuntime): AgentMcpGate;
+export function loadAgentMcpGateConfig(file: string): AgentMcpGateConfig;
+export function checkAgentMcpGateConfig(config: AgentMcpGateConfig): unknown;
+export function describeAgentMcpGate(settings: unknown, env?: Record<string, string | undefined>): string;
+export class AgentMcpGateConfigError extends ConfigurationError {
+  readonly issues: ReadonlyArray<{ readonly field: string; readonly problem: string }>;
+}
+export const AgentMcpGateReasonCode: {
+  readonly TOOL_NOT_MAPPED: 'tool_not_mapped';
+  readonly REQUEST_ID_MISSING: 'request_id_missing';
+  readonly REQUEST_ID_INVALID: 'request_id_invalid';
+  readonly DUPLICATE_CALL: 'duplicate_call';
+  readonly TASK_NOT_SUPPORTED: 'task_augmentation_not_supported';
+  readonly OUTCOME_UNKNOWN: 'outcome_unknown';
+  readonly GATE_ERROR: 'gate_error';
+};
 
 // ── Marketplace (sub-dealers) ───────────────────────────────────────────────
 

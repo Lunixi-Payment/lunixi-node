@@ -238,7 +238,7 @@ test('fraud webhook event types are the six platform catalogue keys, no internal
 
 test('only standalone is a declarable integration mode', () => {
   assert.equal(fraud.INTEGRATION_MODE_STANDALONE, 'standalone');
-  assert.deepEqual(fraud.CHANNEL_VALUES, ['merchant_form', 'standalone_api']);
+  assert.deepEqual(fraud.CHANNEL_VALUES, ['merchant_form', 'standalone_api', 'card_present']);
 });
 
 const ukClaim = () => ({
@@ -433,4 +433,56 @@ test('named list values match the gateway contract', () => {
   assert.equal(values.NAMED_LIST_LIMITS.itemsPerList, 100000);
   assert.equal(values.NAMED_LIST_LIMITS.itemsPerCall, 5000);
   assert.equal(values.NAMED_LIST_REFERENCE_PREFIX, '@list:');
+});
+
+test('card-present evaluate sends pointOfSale with channel card_present', async () => {
+  const { client, calls } = makeClient(() => jsonResponse(200, { success: true, data: { decision: 'allow', traceId: 'tr_pos' } }));
+  const pointOfSale = {
+    terminalId: 'T-0042',
+    terminalLocation: { country: 'TR', city: 'Istanbul', district: 'Kadikoy' },
+    storeId: 'store-17',
+    cashierId: 'cashier-208',
+    timezone: 'Europe/Istanbul',
+    paymentInstrument: 'card',
+    entryMode: 'contactless',
+    cardholderVerification: 'none',
+    offlineApproved: false,
+    cardType: 'debit',
+    original: { paymentId: 'pay_1', amount: '125000', currency: 'TRY' },
+  };
+  await client.fraud.evaluate({
+    channel: fraud.CHANNELS.CARD_PRESENT,
+    operationKind: fraud.OPERATION_KINDS.POS_REFUND,
+    payment: { amount: '125000', currency: 'TRY', cardFingerprint: 'fp_abc' },
+    pointOfSale,
+  });
+  const body = JSON.parse(calls.find((c) => c.url.endsWith('/decisions/evaluate')).body);
+  assert.equal(body.channel, 'card_present');
+  assert.equal(body.operationKind, 'pos_refund');
+  assert.deepEqual(body.pointOfSale, pointOfSale);
+});
+
+test('card-present evaluate rejects unknown pointOfSale keys locally, so no raw card data is sent', async () => {
+  const { client, calls } = makeClient(() => jsonResponse(200, { success: true, data: {} }));
+  await assert.rejects(client.fraud.evaluate({ pointOfSale: { cardNumber: '4111' } }), ConfigurationError);
+  await assert.rejects(client.fraud.evaluate({ pointOfSale: { terminalLocation: { street: 'x' } } }), ConfigurationError);
+  await assert.rejects(client.fraud.evaluate({ pointOfSale: { original: { pan: 'x' } } }), ConfigurationError);
+  await assert.rejects(client.fraud.evaluate({ pointOfSale: 'T-1' }), ConfigurationError);
+  assert.equal(calls.filter((c) => c.url.endsWith('/decisions/evaluate')).length, 0);
+});
+
+test('card-present values match the gateway dictionaries', () => {
+  const sdk = require('../src');
+  assert.equal(sdk.CARD_PRESENT_CHANNEL, 'card_present');
+  assert.deepEqual([...sdk.POS_OPERATION_KINDS], ['pos_sale', 'pos_preauth', 'pos_preauth_close', 'pos_void', 'pos_refund', 'pos_unmatched_refund']);
+  assert.deepEqual([...sdk.POS_ENTRY_MODES], ['chip', 'contactless', 'swipe', 'manual', 'qr', 'other']);
+  assert.deepEqual([...sdk.POS_CARDHOLDER_VERIFICATIONS], ['pin', 'signature', 'consumer_device', 'none']);
+  assert.deepEqual([...sdk.POS_CARD_TYPES], ['credit', 'debit', 'prepaid']);
+  assert.equal(sdk.POS_CONTEXT_EVENT_TYPES.length, 11);
+  assert.equal(sdk.POS_CONTEXT_EVENT_TYPES.at(-1), 'settlement_reported');
+  assert.ok(sdk.FRAUD_EVALUATE_FIELDS.includes('pointOfSale'));
+  for (const kind of sdk.POS_OPERATION_KINDS) assert.ok(Object.values(fraud.OPERATION_KINDS).includes(kind));
+  for (const field of sdk.POINT_OF_SALE_FIELDS.concat(sdk.POS_EVENT_FIELDS)) {
+    assert.ok(!/pan|cardNumber|cvv|pin|track/i.test(field), field);
+  }
 });

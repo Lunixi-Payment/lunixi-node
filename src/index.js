@@ -23,6 +23,9 @@ const { InsuranceItemCategory, ProductCategory } = require('./payment/basket-ite
 const { FraudClient } = require('./fraud/fraud-client');
 const UK_CLAIM_VALUES = require('./fraud/uk-claim-values');
 const NAMED_LIST_VALUES = require('./fraud/named-list-values');
+const HISTORY_IMPORT_VALUES = require('./fraud/history-import-values');
+const DECISION_WARNING_VALUES = require('./fraud/decision-warning-values');
+const CARD_PRESENT_VALUES = require('./fraud/card-present-values');
 const { WalletClient, WalletCustomerSessions } = require('./wallet/wallet-client');
 const { WalletPortalClient } = require('./wallet/wallet-portal-client');
 const { InMemoryWalletCustomerTokenStore } = require('./wallet/wallet-customer-tokens');
@@ -55,10 +58,19 @@ const {
 const subscriptionValues = require('./subscriptions/subscriptions-values');
 const { KycClient } = require('./kyc/kyc-client');
 const kycValues = require('./kyc/kyc-values');
-const { IdentityClient, IdentityAgentsClient, IdentityAgentMandatesClient } = require('./identity/identity-client');
+const {
+  IdentityClient, IdentityAgentsClient, IdentityAgentMandatesClient, IdentityAgentConfirmationKeysClient,
+} = require('./identity/identity-client');
 const agentGuard = require('./agent-guard/agent-guard');
 const agentProof = require('./agent-guard/agent-proof');
+const agentToolMapping = require('./agent-guard/agent-tool-mapping');
+const agentPolicies = require('./agent-guard/agent-policies');
+const agentGate = require('./agent-guard/agent-gate');
+const { guardAgentTool } = require('./agent-guard/guard-agent-tool');
+const agentMcpGate = require('./agent-mcp-gate');
 const identityValues = require('./identity/identity-values');
+const identityArgumentsDigest = require('./identity/arguments-digest');
+const identityContentDigest = require('./identity/content-digest');
 const { MarketplaceClient } = require('./marketplace/marketplace-client');
 const marketplaceValues = require('./marketplace/marketplace-values');
 const fraudTaxonomy = require('./fraud/taxonomy');
@@ -154,6 +166,7 @@ module.exports = {
   IdentityClient,
   IdentityAgentsClient,
   IdentityAgentMandatesClient,
+  IdentityAgentConfirmationKeysClient,
   MarketplaceClient,
   FraudEvents,
   FRAUD_EVENT_TYPES,
@@ -161,6 +174,9 @@ module.exports = {
   FRAUD_DECISION_VALUES,
   ...UK_CLAIM_VALUES,
   ...NAMED_LIST_VALUES,
+  ...HISTORY_IMPORT_VALUES,
+  ...DECISION_WARNING_VALUES,
+  ...CARD_PRESENT_VALUES,
   FRAUD_EVALUATE_FIELDS,
   fraud: fraudTaxonomy,
   CardDetails,
@@ -418,7 +434,34 @@ module.exports = {
   IDENTITY_AGENT_MANDATE_STATUSES: identityValues.IDENTITY_AGENT_MANDATE_STATUSES,
   IDENTITY_AGENT_MANDATE_REASON_CODES: identityValues.IDENTITY_AGENT_MANDATE_REASON_CODES,
   IDENTITY_AGENT_CONSUMPTION_SKIP_REASONS: identityValues.IDENTITY_AGENT_CONSUMPTION_SKIP_REASONS,
+  IDENTITY_AGENT_VERIFY_CONTEXT_FIELDS: identityValues.IDENTITY_AGENT_VERIFY_CONTEXT_FIELDS,
+  IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS: identityValues.IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS,
+  IDENTITY_AGENT_RESERVATION_CONFIRM_FIELDS: identityValues.IDENTITY_AGENT_RESERVATION_CONFIRM_FIELDS,
+  IDENTITY_AGENT_RESERVATION_RELEASE_FIELDS: identityValues.IDENTITY_AGENT_RESERVATION_RELEASE_FIELDS,
+  IDENTITY_AGENT_RESERVATION_OUTCOMES: identityValues.IDENTITY_AGENT_RESERVATION_OUTCOMES,
+  IDENTITY_AGENT_RESERVATION_STATUSES: identityValues.IDENTITY_AGENT_RESERVATION_STATUSES,
+  IDENTITY_AGENT_ACTION_CATALOG_VERSION: identityValues.IDENTITY_AGENT_ACTION_CATALOG_VERSION,
+  IDENTITY_AGENT_ACTION_FAMILIES: identityValues.IDENTITY_AGENT_ACTION_FAMILIES,
+  IDENTITY_AGENT_ACTIONS: identityValues.IDENTITY_AGENT_ACTIONS,
+  IDENTITY_AGENT_ACTION_NATURES: identityValues.IDENTITY_AGENT_ACTION_NATURES,
+  IDENTITY_AGENT_ACTION_LIMIT_FORMS: identityValues.IDENTITY_AGENT_ACTION_LIMIT_FORMS,
+  IDENTITY_AGENT_ACTION_RISKS: identityValues.IDENTITY_AGENT_ACTION_RISKS,
+  IDENTITY_AGENT_HTTP_SIGNATURE_FIELDS: identityValues.IDENTITY_AGENT_HTTP_SIGNATURE_FIELDS,
+  IDENTITY_AGENT_CONFIRMATION_FIELDS: identityValues.IDENTITY_AGENT_CONFIRMATION_FIELDS,
+  IDENTITY_AGENT_CONFIRMATION_KEY_REGISTER_FIELDS: identityValues.IDENTITY_AGENT_CONFIRMATION_KEY_REGISTER_FIELDS,
+  IDENTITY_AGENT_CONFIRMATION_KEY_PUBLIC_KEY_FIELDS: identityValues.IDENTITY_AGENT_CONFIRMATION_KEY_PUBLIC_KEY_FIELDS,
+  IDENTITY_AGENT_CONFIRMATION_ALGORITHMS: identityValues.IDENTITY_AGENT_CONFIRMATION_ALGORITHMS,
+  IDENTITY_AGENT_CONFIRMATION_KEY_STATUSES: identityValues.IDENTITY_AGENT_CONFIRMATION_KEY_STATUSES,
+  IDENTITY_AGENT_CONFIRMATION_REASON_CODES: identityValues.IDENTITY_AGENT_CONFIRMATION_REASON_CODES,
+  IDENTITY_AGENT_RECOMMENDATION_DECISIONS: identityValues.IDENTITY_AGENT_RECOMMENDATION_DECISIONS,
+  IDENTITY_AGENT_RECOMMENDATION_REASON_CODES: identityValues.IDENTITY_AGENT_RECOMMENDATION_REASON_CODES,
+  IDENTITY_AGENT_POLICY_PRESETS: identityValues.IDENTITY_AGENT_POLICY_PRESETS,
+  IDENTITY_AGENT_CONTENT_DIGEST_ALGORITHMS: identityValues.IDENTITY_AGENT_CONTENT_DIGEST_ALGORITHMS,
+  IDENTITY_AGENT_CONTENT_DIGEST_REASON_CODES: identityValues.IDENTITY_AGENT_CONTENT_DIGEST_REASON_CODES,
   IdentityAgentErrorCode: identityValues.IdentityAgentErrorCode,
+  argumentsDigest: identityArgumentsDigest.argumentsDigest,
+  canonicalArgumentsJson: identityArgumentsDigest.canonicalArgumentsJson,
+  contentDigest: identityContentDigest.contentDigest,
   withAgentGuard: agentGuard.withAgentGuard,
   AgentGuardDecision: agentGuard.AgentGuardDecision,
   AgentGuardRejectedError: agentGuard.AgentGuardRejectedError,
@@ -426,6 +469,41 @@ module.exports = {
   agentGuardIdempotencyKey: agentGuard.agentGuardIdempotencyKey,
   streamableHttpProofExtractor: agentProof.streamableHttpProofExtractor,
   stdioProofExtractor: agentProof.stdioProofExtractor,
+  guardAgentTool,
+  createAgentGate: agentGate.createAgentGate,
+  agentGuardCallKeys: agentGate.agentGuardCallKeys,
+  AgentGuardAuditEvent: agentGate.AgentGuardAuditEvent,
+  AGENT_GUARD_FAIL_OPEN_KINDS: agentGate.AGENT_GUARD_FAIL_OPEN_KINDS,
+  AgentGuardReasonCode: agentPolicies.AgentGuardReasonCode,
+  strictAgentPolicy: agentPolicies.strictAgentPolicy,
+  balancedAgentPolicy: agentPolicies.balancedAgentPolicy,
+  observeAgentPolicy: agentPolicies.observeAgentPolicy,
+  agentGuardPolicies: agentPolicies.agentGuardPolicies,
+  AGENT_TOOL_KINDS: agentToolMapping.AGENT_TOOL_KINDS,
+  AGENT_TOOL_AMOUNT_FORMATS: agentToolMapping.AGENT_TOOL_AMOUNT_FORMATS,
+  AgentGuardArgumentError: agentToolMapping.AgentGuardArgumentError,
+  defineAgentToolMapping: agentToolMapping.defineAgentToolMapping,
+  extendAgentToolMapping: agentToolMapping.extendAgentToolMapping,
+  isAgentToolMapping: agentToolMapping.isAgentToolMapping,
+  readAgentToolCall: agentToolMapping.readAgentToolCall,
+  toMinorAmount: agentToolMapping.toMinorAmount,
+  paymentToolMapping: agentToolMapping.paymentToolMapping,
+  walletPaymentToolMapping: agentToolMapping.walletPaymentToolMapping,
+  walletTransferToolMapping: agentToolMapping.walletTransferToolMapping,
+  walletIbanPayoutToolMapping: agentToolMapping.walletIbanPayoutToolMapping,
+  walletTopUpToolMapping: agentToolMapping.walletTopUpToolMapping,
+  refundToolMapping: agentToolMapping.refundToolMapping,
+  bankTransferToolTemplate: agentToolMapping.bankTransferToolTemplate,
+  cardSettingToolTemplate: agentToolMapping.cardSettingToolTemplate,
+  loanToolTemplate: agentToolMapping.loanToolTemplate,
+  investmentOrderToolTemplate: agentToolMapping.investmentOrderToolTemplate,
+  accountReadToolTemplate: agentToolMapping.accountReadToolTemplate,
+  createAgentMcpGate: agentMcpGate.createAgentMcpGate,
+  loadAgentMcpGateConfig: agentMcpGate.loadAgentMcpGateConfig,
+  checkAgentMcpGateConfig: agentMcpGate.checkAgentMcpGateConfig,
+  describeAgentMcpGate: agentMcpGate.describeAgentMcpGate,
+  AgentMcpGateConfigError: agentMcpGate.AgentMcpGateConfigError,
+  AgentMcpGateReasonCode: agentMcpGate.AgentMcpGateReasonCode,
   MarketplaceDealerStatus: marketplaceValues.MarketplaceDealerStatus,
   MarketplaceDealerType: marketplaceValues.MarketplaceDealerType,
   MarketplaceMultiSellerPolicy: marketplaceValues.MarketplaceMultiSellerPolicy,

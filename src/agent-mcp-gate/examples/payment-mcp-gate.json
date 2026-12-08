@@ -1,0 +1,47 @@
+{
+  "$comment": "Example: the agent gate in front of an external payment MCP server. The tool names (create_payment, create_refund, get_balance) and argument names below are PLACEHOLDERS: take the real tool names and argument names from your provider's current documentation (or from the upstream's tools/list) before you use this file. Secrets are never written here: each upstream header names an environment variable.",
+  "listen": { "host": "127.0.0.1", "port": 8931, "path": "/mcp" },
+  "publicAuthority": "mcp.shop.example.com",
+  "upstream": {
+    "type": "http",
+    "url": "https://payments-mcp.example.net/mcp",
+    "headers": {
+      "authorization": { "fromEnv": "PAYMENT_MCP_AUTHORIZATION" }
+    }
+  },
+  "policy": "balanced",
+  "reserveTtlSeconds": 300,
+  "customer": {
+    "subjectRef": [{ "header": "lunixi-subject-ref" }],
+    "mandateId": [{ "header": "lunixi-mandate-id" }]
+  },
+  "tools": {
+    "create_payment": {
+      "$comment": "Placeholder: amount as a decimal string (\"125.50\") and an ISO currency code.",
+      "action": "payment.card",
+      "kind": "money_movement",
+      "productContext": "direct_api",
+      "amount": "amount",
+      "amountFormat": "decimal",
+      "currency": "currency",
+      "recipientRef": "merchant_reference"
+    },
+    "create_refund": {
+      "$comment": "Placeholder: a refund tool must carry the amount and the currency to be checked against the mandate.",
+      "action": "custom:payment_refund",
+      "kind": "money_movement",
+      "amount": "amount",
+      "amountFormat": "decimal",
+      "currency": "currency"
+    },
+    "get_balance": {
+      "$comment": "Placeholder: a read-only tool. Under balanced, a verified agent may call it without a mandate.",
+      "action": "account.balance_read",
+      "kind": "data_read",
+      "accountRef": "account_id"
+    }
+  },
+  "filterToolsList": true,
+  "timeouts": { "upstreamHeadersMs": 30000, "toolCallMs": 120000, "verifyMs": 15000 },
+  "limits": { "maxBodyBytes": 1048576, "maxResultBytes": 8388608 }
+}
