@@ -33,12 +33,3 @@ paths = ["(^|[/\\\\])test[/\\\\]fixtures[/\\\\]physical\\-pos\\-parity\\.json\\z
 regexes = [
   "\\A7b0c6a1e\\-2f8d\\-4c55\\-9a51\\-3f0e8d1c2a90\\z",
 ]
-
-[[rules.allowlists]]
-description = "Exact reviewed synthetic ES256 proof token (header alg ES256, empty payload, signature sig) in the identity agent test only"
-condition = "AND"
-regexTarget = "secret"
-paths = ["(^|[/\\\\])test[/\\\\]identity\\-agent\\.test\\.js\\z"]
-regexes = [
-  "\\AeyJhbGciOiJFUzI1NiJ9\\.e30\\.c2ln\\z",
-]

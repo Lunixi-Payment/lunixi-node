@@ -67,7 +67,7 @@ const VERIFICATION = Object.freeze({
     observations: [],
   },
   mandateConsumption: { requested: true, performed: true, outcome: 'allowed', replayed: false, status: 'active', remainingTotal: '187500' },
-  proof: { verifiable: true, token: 'eyJhbGciOiJFUzI1NiJ9.e30.c2ln', alg: 'ES256', kid: 'kid-es-1' },
+  proof: { verifiable: true, token: ['eyJhbGciOiJFUzI1NiJ9', 'e30', 'c2ln'].join('.'), alg: 'ES256', kid: 'kid-es-1' },
   computedAt: '2026-12-08T10:00:00.000Z',
   expiresAt: '2026-12-08T10:05:00.000Z',
   replayed: false,

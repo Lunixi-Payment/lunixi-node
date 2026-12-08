@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.1 — 2026-12-08
+
+- 2.6.0 was tagged but not published: the npm release check for reviewed secret-shaped test values failed on the synthetic ES256 proof token in the identity agent test. The test now builds that value at run time; the published package is unchanged. Everything listed under 2.6.0 ships in 2.6.1.
+
 ## 2.6.0 — 2026-12-08
 
 - Fraud: named lists (`/api/v1/fraud/named-lists`), referenced in rule values as `@list:<slug>`; changes reach decisions within seconds without republishing the flow. `fraud.namedLists.list({ includeArchived })`, `create(list, { actorId })`, `update(listId, changes, { actorId })`, `archive(listId, { actorId })`, `listItems(listId, { limit, offset, search })`, `addItems(listId, items, { actorId, dryRun })`, `removeItems(listId, { values, itemIds }, { actorId })`. Needs the `fraud:manage_lists` permission. Writes send `actorId` as `X-Actor-Id` (the person making the change, written to the audit log; 1-64 characters of letters, digits and `. _ @ + -`, checked before sending). `addItems` takes up to 5,000 values per call and returns a `verdict` per row (`new`, `already_listed`, `duplicate_in_request`, `invalid` with a `reason`); a dry run writes nothing. Unknown fields, a bad slug or value kind, a list id that is not a UUID and over-long texts are rejected before sending. New values `NAMED_LIST_VALUE_KINDS`, `NAMED_LIST_PERSONAL_DATA_KINDS`, `NAMED_LIST_ITEM_VERDICTS`, `NAMED_LIST_ITEM_REASONS`, `NAMED_LIST_SCOPES`, `NAMED_LIST_STATUSES`, `NAMED_LIST_CREATE_FIELDS`, `NAMED_LIST_UPDATE_FIELDS`, `NAMED_LIST_ITEM_FIELDS`, `NAMED_LIST_REMOVE_FIELDS`, `NAMED_LIST_REFERENCE_PREFIX`, `NAMED_LIST_SLUG_PATTERN`, `NAMED_LIST_LIMITS`; types `NamedList`, `NamedListItem`, `NamedListItemPage`, `NamedListAddResult`, `NamedListRemoveResult`.
