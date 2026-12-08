@@ -16,7 +16,7 @@ async function main() {
 
   const mandate = await client.identity.agentMandates.create({
     subject: { type: 'account', id: 'customer-test-42' },
-    agent: { issuerId: 'agent.example', actorId: 'assistant-01' },
+    agent: { issuerId: 'agent.example' },
     limits: { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY', maxCount: 10 },
     scope: { productContexts: ['direct_api'] },
     validUntil,

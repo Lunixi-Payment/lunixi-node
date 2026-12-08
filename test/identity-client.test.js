@@ -67,6 +67,37 @@ test('analyzeSync sends the signal body and returns the trace', async () => {
   await assert.rejects(identity.analyzeSync({ verdict: 'allow' }), ConfigurationError);
 });
 
+test('analyze sends a generated requestNonce, or the caller\'s own', async () => {
+  const { identity, calls } = makeClient(() => jsonResponse(200, { success: true, data: { traceId: 'tr_1' } }));
+  const request = { paymentId: 'pay_1' };
+  await identity.analyzeSync(request);
+  await identity.analyze(request);
+  const first = bodyOf(calls[0]).requestNonce;
+  const second = bodyOf(calls[1]).requestNonce;
+  assert.match(first, /^[0-9a-f]{32}$/);
+  assert.match(second, /^[0-9a-f]{32}$/);
+  assert.notEqual(first, second);
+  assert.equal(request.requestNonce, undefined);
+
+  await identity.analyzeSync({ paymentId: 'pay_1', requestNonce: 'nonce-fixture-1' });
+  assert.equal(bodyOf(calls[2]).requestNonce, 'nonce-fixture-1');
+  await assert.rejects(identity.analyzeSync({ requestNonce: '' }), /requestNonce must be/);
+  await assert.rejects(identity.analyzeSync({ requestNonce: '   ' }), /requestNonce must be/);
+  await assert.rejects(identity.analyzeSync({ requestNonce: 'n'.repeat(201) }), /requestNonce must be/);
+  await assert.rejects(identity.analyzeSync({ requestNonce: 42 }), ConfigurationError);
+});
+
+test('a repeated attempt of the same analyze call sends the same requestNonce', async () => {
+  let attempt = 0;
+  const { identity, calls } = makeClient(() => {
+    attempt += 1;
+    return attempt === 1 ? jsonResponse(401, { success: false, code: 'auth.token_expired' }) : jsonResponse(200, { success: true, data: { traceId: 'tr_1' } });
+  });
+  await identity.analyzeSync({ paymentId: 'pay_1' });
+  assert.equal(calls.length, 2);
+  assert.equal(bodyOf(calls[0]).requestNonce, bodyOf(calls[1]).requestNonce);
+});
+
 test('accountLinks detects a shared device', async () => {
   const { identity, calls } = makeClient(() => jsonResponse(200, { success: true, data: {
     totalLinkedSessions: 3,

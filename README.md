@@ -1000,6 +1000,11 @@ if (isIdentityDeviceShared(links)) { /* a second account on this device: review 
 - Identity answers are signals (`riskFlags`, `reasonCodes`, probabilities,
   `identitySnapshot`), not an allow / review / block verdict; that is the fraud
   decision.
+- `identity.analyzeSync()` / `identity.analyze()` send a replay-protection
+  `requestNonce`; the SDK generates one per call when you give none (the server
+  refuses a synchronous analysis without it, `identity.analysis.nonce_required`).
+  A repeated attempt of the same call carries the same nonce and gets the stored
+  result; a nonce reused with a different body is refused (`identity.analysis.nonce_reuse`).
 
 ### Agents calling your API or MCP tools
 
@@ -1013,7 +1018,7 @@ evidence. Lunixi does not allow or deny anything: your rule decides.
 // Once: the customer allows an agent to pay up to TRY 500 per payment, TRY 2,000 in total.
 const mandate = await client.identity.agentMandates.create({
   subject: { type: 'account', id: 'customer-42' },          // your customer id, stored as a keyed hash
-  agent: { issuerId: 'agent.example', actorId: 'assistant-01' },
+  agent: { issuerId: 'agent.example' },                      // the publisher's agent
   limits: { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY' },
   validUntil: '2027-01-08T00:00:00Z',
 });
@@ -1167,6 +1172,8 @@ A mandate can ask for the user's own confirmation (`actions[].requiresConfirmati
 verifies the assertion against the public key you registered.
 
 ```js
+const { verifyConfirmationChallenge } = require('@lunixi/node-sdk');
+
 // 1. Once per passkey: after the user created a passkey on your page, register its public key.
 await client.identity.agentConfirmationKeys.register({
   subject: { type: 'account', id: 'customer-001' },
@@ -1177,9 +1184,14 @@ await client.identity.agentConfirmationKeys.register({
 });
 
 // 2. A hold that needs the user's confirmation: ask for a single-use challenge (5 minutes).
-const { challengeId, challenge } = await client.identity.agents.createReservationConfirmationChallenge(reservationId);
+//    recipientDisplay is optional: the recipient as you show it, masked by you (at most 6 digits).
+const answer = await client.identity.agents.createReservationConfirmationChallenge(reservationId,
+  { recipientDisplay: 'TR** **** **** **** **** **26' });
+if (!verifyConfirmationChallenge(answer) || answer.context.reservationId !== reservationId) throw new Error('unexpected challenge');
+const { challengeId, challenge, statement } = answer;
 
-// 3. Your page runs the passkey prompt with `challenge` and sends back the assertion:
+// 3. Your page FIRST shows the statement exactly as returned, THEN runs the passkey prompt:
+//    showStatement(statement)  // { action: 'transfer.fast', amount: '12500', currency: 'TRY', recipient: 'TR** … **26', agentPublisher: 'agent.example' }
 //    navigator.credentials.get({ publicKey: { challenge: base64urlDecode(challenge), rpId: 'shop.example.com', userVerification: 'required' } })
 
 // 4. Confirm the hold with the assertion BEFORE your tool runs. The hold stays open.
@@ -1207,8 +1219,15 @@ try {
 await agents.commitReservation(reservationId, { amount: '12500', argumentsDigest: digest, idempotencyKey: 'transfer-001-commit' });
 ```
 
-- The challenge is bound to the hold (amount, currency, action and arguments
-  digest). `confirmReservation` answers `confirmed` (`userConfirmed: true`; a
+- The challenge is derived from the hold: `challenge = base64url(SHA-256(serverNonce
+  bytes || contextDigest bytes))`, `contextDigest` = SHA-256 of the canonical
+  JSON of `context` (mandate, hold, action, amount, currency, recipient hash,
+  arguments digest, agent publisher, agent key, expiry).
+  `verifyConfirmationChallenge(answer)` recomputes both and compares them in
+  constant time; compare `context` with your own call as well. Show
+  `statement` (`{ action, amount, currency, recipient?, agentPublisher }`)
+  verbatim before the passkey prompt; `recipient` is present only when you
+  sent `recipientDisplay` (not stored by Lunixi). `confirmReservation` answers `confirmed` (`userConfirmed: true`; a
   hold confirmed before answers `confirmed` with `applied: false`),
   `confirmation_invalid` with `confirmationReason`
   (`IDENTITY_AGENT_CONFIRMATION_REASON_CODES`), `reservation_expired`,
@@ -1234,9 +1253,107 @@ await agents.commitReservation(reservationId, { amount: '12500', argumentsDigest
   not check attestation; customer and credential ids are stored as keyed hashes.
 - `agentMandates.listReservations(mandateId, { status, limit, cursor })` lists
   the holds of a mandate with their state.
-- A mandate limited to one agent actor (`agent.actorId`) refuses a call that
-  does not present that actor (`agent_mismatch`). After a customer's data is
-  erased, a mandate's `subject.hash` is null and `subjectErasedAt` is set.
+- A mandate is granted to the publisher's agent (`agent.issuerId`);
+  `agent.actorId` is not accepted on creation (refused before sending; the
+  server refuses it too). Mandates created earlier with an actor still show
+  `agent.actorId` and refuse a call that does not present that actor
+  (`agent_mismatch`). After a customer's data is erased, a mandate's
+  `subject.hash` is null and `subjectErasedAt` is set.
+
+#### Passkey registration (`passkeyPublicKeyFromSpki`)
+
+`passkeyPublicKeyFromSpki(spki, coseAlgorithm)`
+turns what the browser returns at registration into the `publicKey` (public
+JWK) and `algorithm` fields of `register`, with Node's `crypto` only:
+
+```js
+// Browser (your page): create the passkey on your domain, then send these four values to your server.
+const credential = await navigator.credentials.create({ publicKey: {
+  rp: { id: 'shop.example.com', name: 'Shop' },
+  user: { id: userHandleBytes, name: 'customer-001', displayName: 'Customer' },
+  challenge: registrationChallengeBytes,                               // your own single-use value
+  pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -8 }, { type: 'public-key', alg: -257 }],
+  authenticatorSelection: { userVerification: 'required' },
+} });
+const body = {
+  credentialId: base64url(credential.rawId),
+  spki: base64url(credential.response.getPublicKey()),                 // DER SubjectPublicKeyInfo
+  coseAlgorithm: credential.response.getPublicKeyAlgorithm(),          // -7, -8 or -257
+};
+
+// Server: check your own registration challenge and the user, then register.
+const { passkeyPublicKeyFromSpki } = require('@lunixi/node-sdk');
+await client.identity.agentConfirmationKeys.register({
+  subject: { type: 'account', id: 'customer-001' },
+  credentialId: body.credentialId,
+  rpId: 'shop.example.com',
+  ...passkeyPublicKeyFromSpki(body.spki, body.coseAlgorithm),         // { publicKey, algorithm }
+});
+```
+
+- Accepted, as the identity service accepts them: COSE `-7` → `ES256` (EC
+  P-256, `{ kty, crv, x, y }`), `-8` → `EdDSA` (Ed25519, `{ kty, crv, x }`),
+  `-257` → `RS256` (RSA PKCS#1 v1.5 of at least 2048 bits and members of at
+  most 700 characters, about 4096 bits, `{ kty, n, e }`). List only these in
+  `pubKeyCredParams`. `spki` is a base64url string or bytes (`Buffer`,
+  `Uint8Array`, `ArrayBuffer`).
+- Another algorithm, a key that does not match it (P-384, Ed448, RSA-PSS,
+  RSA under 2048 bits), input that is not a DER SubjectPublicKeyInfo and
+  private key material (a `KeyObject`, PEM or PKCS#8) throw
+  `ConfigurationError`; the message never contains key bytes.
+- The helper does not parse the CBOR `attestationObject` (no CBOR decoder in
+  the SDK) and checks no attestation: Lunixi does not verify attestation.
+  Use `getPublicKey()` / `getPublicKeyAlgorithm()` (WebAuthn Level 2; when a
+  browser returns null from `getPublicKey()`, the key is in the attestation
+  object and must be extracted with a CBOR library of your choice).
+- `rpId` must be one of your registered domains; an assertion is later
+  accepted only from an `https` origin on `rpId` or one of its subdomains that
+  is also one of your registered origins, never cross-origin.
+
+#### Integrity, binding on commit and transaction receipts
+
+A mandate can ask that the agent's signature covers the request body: then
+the mandate is neither debited nor held for an agent call whose body is not
+bound to the signature (`bodyBound` not true; mandate reason `body_not_bound`).
+`requireBodyBound` on an action overrides the mandate's value.
+
+```js
+await client.identity.agentMandates.create({
+  subject: { type: 'account', id: 'customer-001' },
+  agent: { issuerId: 'agent.example' },
+  limits: { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY' },
+  validUntil: '2027-01-08T00:00:00Z',
+  integrity: { requireBodyBound: true },
+  actions: [{ code: 'transfer.fast' }, { code: 'account.balance_read', requireBodyBound: false }],
+});
+
+// Commit: what you send is compared with the hold the user confirmed.
+const step = await client.identity.agents.commitReservation(reservationId, {
+  amount: '12500', argumentsDigest: digest, idempotencyKey: 'transfer-001-commit',
+  currency: 'TRY', action: 'transfer.fast', recipientRef: 'beneficiary-42', agentKeyId: 'agent-key-2026-01',
+});
+// step.outcome: 'committed', or 'currency_mismatch' | 'action_mismatch' | 'recipient_mismatch' | 'agent_key_mismatch' (hold stays open)
+
+const receipt = await client.identity.agents.getReservationReceipt(reservationId);
+// { reservationId, mandateId, receipt, receiptDigest, signingAlg, verifiable, receiptJws?, signingKid?, createdAt, subjectErasedAt? }
+```
+
+- `integrity.requireBodyBound` is a required boolean inside `integrity`;
+  `actions[].requireBodyBound` a boolean. The mandate shows `integrity` only
+  when it was created with it.
+- Commit binding fields are optional and checked only when sent;
+  `recipientRef` is hashed by the server and never stored.
+- The policy `strict` (panel recommendation and the guard's ready preset)
+  denies a money movement or commitment by a verified agent whose signature
+  does not cover the body (`body_not_bound`); `balanced` does not.
+- The receipt holds the agent verification (verification id, publisher, key,
+  `bodyBound`, signature digest), the hold, the user's confirmation (credential
+  id hash, challenge, context and statement digests) and the commit time,
+  never a raw signature, recipient or credential. `receiptDigest` is the
+  SHA-256 (hex) of its canonical JSON; `receiptJws` comes back only when
+  `verifiable` is true. A hold that is not found throws `ApiError` 404
+  `identity.agent_mandate.reservation_not_found`; one without a receipt
+  (not committed) 404 `identity.agent_mandate.receipt_not_found`.
 
 #### Agent policy and verification records
 
@@ -1255,11 +1372,270 @@ const record = await client.identity.agents.getVerification(page.items[0].verifi
 ```
 
 `listVerifications` filters: `classification`, `mandateId`, `action`,
-`recommendation`, `createdFrom`, `createdTo` (inclusive), `limit` (1-100),
-`cursor`. A record holds ids, the classification, reason codes and the
+`recommendation`, `sessionId`, `createdFrom`, `createdTo` (inclusive), `limit`
+(1-100), `cursor`. A record holds ids, the classification, reason codes and the
 mandate, hold and recommendation outcomes, never signature headers or customer
 references. A record that is not yours throws `ApiError` 404
 `identity.agent_verification.not_found`.
+
+#### Agent sessions
+
+An agent can log in to your site with the customer's mandate instead of the
+customer's password. `agents.openSession` verifies the agent's signature of
+its login request, debits one `auth.login` from the mandate and opens a
+short-lived session bound to the mandate, the customer and the agent
+(publisher and signing key). The mandate must be of action catalog version 2
+and allow `auth.login` (`auth.token_refresh` for refresh); mandates created
+before version 2 answer `catalog_version_unsupported`. At most 10 sessions are
+open per mandate (`session_limit`). Whether to let the agent in is your
+decision: the answer is evidence.
+
+```js
+// 1. Login: the agent signed its request to your login endpoint.
+const opening = await client.identity.agents.openSession({
+  agentProof: { httpSignature: { signature, signatureInput, signatureAgent, method: 'POST', authority: 'shop.example.com', path: '/agent/login' } },
+  surface: 'api',
+  mandateId: '3b2e8f4a-1c5d-4e7f-9a0b-c1d2e3f4a5b6',   // a mandate that allows auth.login
+  subjectRef: 'customer-42',
+  idempotencyKey: 'login-customer-42-0001',
+  ttlSeconds: 900,                // 60-86400, never past the mandate's validity
+  idleTimeoutSeconds: 300,        // 60-3600
+});
+if (opening.session.opened !== true) {
+  return refuseLogin(opening.session.reason);   // session_limit, catalog_version_unsupported, agent_not_verified, …
+}
+// The token (ags_…) is returned ONCE. It stays on the server side: keep the
+// session in your server-side store and hand the token to the agent only in the
+// body of your login response. Never log it, never put it in a URL.
+await sessionStore.save('customer-42', { sessionId: opening.session.id, expiresAt: opening.session.expiresAt });
+respondToAgent({ sessionToken: opening.session.token, expiresAt: opening.session.expiresAt });
+
+// 2. Every agent call: the agent presents the token; verify it with the call's signature.
+const evidence = await client.identity.agents.verify({
+  agentProof: { httpSignature: callSignature },
+  surface: 'api',
+  idempotencyKey: 'balance-customer-42-0007',
+  mandateId: '3b2e8f4a-1c5d-4e7f-9a0b-c1d2e3f4a5b6',
+  subjectRef: 'customer-42',
+  action: 'account.balance_read',
+  consume: true,
+  sessionToken: presentedToken,
+});
+if (evidence.session?.status !== 'active' || evidence.session.binding !== 'matched') {
+  return refuseCall();   // ended, expired, not_found, or another agent holds the token
+}
+// (Without a mandate check: agents.introspectSession({ sessionToken, agentProof }) answers the same session state.)
+
+// 3. Logout.
+await client.identity.agents.endSession(opening.session.id, { endReason: 'logout' });
+```
+
+- `introspectSession({ sessionToken, agentProof? })` answers `session: {
+  status: 'active' | 'ended' | 'expired' | 'not_found', id, mandateId,
+  expiresAt, idleExpiresAt, endReason?, binding? }`. `binding` (`matched`,
+  `issuer_mismatch`, `key_mismatch`, `proof_failed`, `proof_missing`) is
+  present only with `agentProof`. An unknown token and another merchant's
+  token both answer `not_found`. A valid use renews the idle timeout.
+- `verify` with `sessionToken` neither debits nor holds the mandate unless the
+  session is active and was opened by the agent that signed the call
+  (`skippedReason` `session_not_active` / `session_binding_mismatch`).
+- `refreshSession(sessionId, { idempotencyKey, ttlSeconds? })` extends an
+  active session (the token does not change); `refreshed: false` with `reason`
+  is an answer, not an error. `endSession(sessionId, { endReason? })` is
+  idempotent (`ended: false` when already over); `endReason` is `logout`
+  (default) or `ended_by_merchant`. Revoking the mandate ends its sessions.
+- `agentMandates.listSessions(mandateId, { status?, limit?, cursor? })` lists
+  the sessions of a mandate, newest first; a session view never carries the
+  token. A session that is not found throws `ApiError` 404
+  `identity.agent_session.not_found`.
+- A malformed `sessionToken` is refused before sending with a
+  `ConfigurationError` naming the field, never the value.
+
+Constants: `IDENTITY_AGENT_SESSION_STATUSES`,
+`IDENTITY_AGENT_SESSION_LOOKUP_STATUSES`, `IDENTITY_AGENT_SESSION_END_REASONS`,
+`IDENTITY_AGENT_SESSION_REQUESTED_END_REASONS`,
+`IDENTITY_AGENT_SESSION_BINDINGS`; the `auth` family (`auth.login`,
+`auth.token_refresh`, `auth.logout`, `auth.signup`, `auth.password_reset`,
+`auth.session_list`) and the nature `access` are in action catalog version 2
+(`IDENTITY_AGENT_ACTION_CATALOG_VERSION`).
+
+#### One customer's mandates (`agentMandates.search`)
+
+`agentMandates.search({ subjectRef, status?, issuerId?, limit?, cursor? })`
+lists every mandate one customer granted (delegated mandates of the same
+customer included), newest first, in the same page shape as `list`. The
+customer id travels in the request body, never in a URL, and Lunixi does not
+store it; mandates of an erased customer are not matched.
+
+```js
+let page = await client.identity.agentMandates.search({ subjectRef: 'customer-001', status: 'active', limit: 50 });
+while (true) {
+  for (const mandate of page.items) show(mandate.id, mandate.agent.issuerId, mandate.validUntil);
+  if (!page.hasMore) break;
+  page = await client.identity.agentMandates.search({ subjectRef: 'customer-001', status: 'active', limit: 50, cursor: page.nextCursor });
+}
+```
+
+#### Revoking all mandates and the emergency stop
+
+`agentMandates.revokeAll` revokes every mandate of one customer (`subjectRef`,
+your customer id, hashed by the server and never stored) or of one agent
+publisher (`issuerId`); send exactly one. Each mandate is revoked like a single
+`revoke`: its open holds are released (`releaseReason: 'mandate_revoked'`), its
+agent sessions end and its delegated mandates are revoked too. One call handles
+at most 500 mandates: repeat the same request while `hasMore` is true.
+
+```js
+let result;
+do {
+  result = await client.identity.agentMandates.revokeAll({ issuerId: 'agent.example', reason: 'publisher_incident' });
+} while (result.hasMore);
+// { selector: 'issuer', mandatesRevoked, alreadyRevoked, reservationsReleased, sessionsEnded, processed, hasMore, batchLimit }
+```
+
+The emergency stop suspends every agent operation of your account at once:
+
+```js
+await client.identity.agents.setEmergencyStop({ suspended: true, reason: 'suspected agent abuse' });
+const stop = await client.identity.agents.getEmergencyStop();
+// { suspended: true, version, changedBy, changedAt, reason, history: [...] }
+await client.identity.agents.setEmergencyStop({ suspended: false });
+```
+
+- While it is on, no agent debit, hold, confirmation, commit, session open or
+  session refresh happens: the reason is `agent_operations_suspended` (mandate
+  reason, hold step outcome, `skippedReason` of `verify`). If you chose an agent
+  policy, every preset recommends `deny` with that code alone.
+- What keeps working: `verify` still returns evidence about who the agent is;
+  ending sessions, revoking mandates and releasing holds.
+- `reason` (at most 256 characters) is required when turning the stop on and
+  refused before sending otherwise. Setting the current state again changes
+  nothing (`changed: false`).
+
+#### Delegation chain
+
+A mandate created with `delegation: { allowed: true, maxDepth }` lets its agent
+hand part of it to another publisher's agent. You call
+`agentMandates.createDelegation` on behalf of the delegating agent:
+
+```js
+const parent = await client.identity.agentMandates.create({
+  subject: { type: 'account', id: 'customer-001' },
+  agent: { issuerId: 'agent.example' },
+  limits: { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY' },
+  validUntil: '2027-01-08T00:00:00Z',
+  delegation: { allowed: true, maxDepth: 1 },
+});
+
+const child = await client.identity.agentMandates.createDelegation(parent.id, {
+  subject: { type: 'account', id: 'customer-001' },
+  agent: { issuerId: 'booking-helper.example' },
+  limits: { perTransactionMax: '10000', totalMax: '30000', currency: 'TRY' },
+  validUntil: '2026-12-31T00:00:00Z',
+  agentProof: { httpSignature },          // the DELEGATING agent's signature, forwarded as for verify
+  idempotencyKey: 'delegate-0001',
+});
+const chain = await client.identity.agentMandates.getChain(child.id);
+// { mandateId, depth: 1, ancestors: [{ id, depth: 0, status, agentIssuerId, ... }], children: [], childrenHasMore }
+const children = await client.identity.agentMandates.list({ parentMandateId: parent.id });
+```
+
+Rules (checked by the server; `delegation` and the required fields also before sending):
+
+- `maxDepth` is 1-3 and required with `allowed: true` (not sent with `false`);
+  it is the deepest the chain may go, the root being depth 0.
+- The delegating agent's proof is verified like `verify` (replay-protected)
+  and must be the parent's publisher; the child's publisher (`agent.issuerId`)
+  must be another publisher, registered and active at your account.
+- The child fits inside the parent: same customer and currency, a subset of
+  the scope, every limit at most the parent's, validity inside the parent's.
+  What you leave out is inherited; `confirmation` is not accepted.
+- Every use of the child also counts against every ancestor; revoking a
+  mandate revokes its delegated mandates.
+- A broken rule throws `ApiError` 400 `identity.agent_mandate.delegation_refused`
+  with `details.field` and `details.reason`
+  (`IDENTITY_AGENT_DELEGATION_REFUSAL_REASONS`). The same `idempotencyKey` and
+  body return the first child (`replayed: true`).
+
+A refusal by an ancestor names it in `refusedByMandateId`; new reasons are
+`parent_not_active` (an ancestor is revoked, expired, exhausted or not yet
+valid) and `issuer_inactive` (the publisher of the mandate or of an ancestor is
+inactive at your account).
+
+#### No-money mandates
+
+A mandate for actions that carry no amount (data reads, access, settings) can
+leave out the money limits:
+
+```js
+await client.identity.agentMandates.create({
+  subject: { type: 'account', id: 'customer-001' },
+  agent: { issuerId: 'agent.example' },
+  limits: { maxCount: 100 },                 // or no limits at all
+  actions: [{ code: 'account.balance_read' }, { code: 'account.transactions_read' }],
+  validUntil: '2027-01-08T00:00:00Z',
+});
+```
+
+`actions` must then list catalog actions only (no `custom:` code) and
+`confirmationAbove` / `velocity[].maxAmount` cannot be given; the server
+decides whether each action carries no amount. Such a mandate refuses every
+use with an amount (`amount_not_allowed`) and reads back
+`limits.perTransactionMax`, `totalMax` and `currency` as `null`.
+
+#### Agent history and trust layers
+
+`verify` can add two answer blocks with `include`:
+
+```js
+const evidence = await client.identity.agents.verify({ ...request, include: ['trust', 'agentHistory'] });
+// evidence.trust: { publisher: 'verified' | 'unverified' | 'failed', session: { status, binding? }, bodyBound, userConfirmed,
+//                   history: { firstSeenAt, verifications30d, failedProofs30d } | null }
+// evidence.agentHistory: { issuerId, firstSeenAt, lastSeenAt, last24h: { verifications, failedProofs }, last30d, windowCapped } | null
+const detail = await client.identity.agents.getIssuerHistory('agent.example', { keyId: 'agent-key-2026-01' });
+// + mandateRefusals, invalidConfirmations, sessionsEnded (by reason, last 24 hours and 30 days), computedAt
+```
+
+- Verified is not the same as trusted: `publisher: 'verified'` says the
+  publisher's signature checked out, nothing more. Each layer is a separate
+  fact and they are never combined into a score or a verdict.
+- History is facts, not a score: counts and timestamps at your account (the
+  current call excluded), at most the newest 10,000 verifications of 30 days
+  (`windowCapped`). No customer data. A publisher not registered for your
+  account throws `ApiError` 404 `identity.agent_history.issuer_not_found`.
+- Without `include` the answer is unchanged.
+
+#### Agent endpoint domains and the publisher directory
+
+The host names of your MCP / API servers are accepted as the `@authority` of an
+agent signature, besides the origins of your identity SDK keys:
+
+```js
+await client.identity.agents.addEndpointDomain({ domain: 'mcp.shop.example' });   // { added, domain: { id, domain, ... } }
+const { items, maxItems } = await client.identity.agents.listEndpointDomains();
+await client.identity.agents.removeEndpointDomain(items[0].id);
+```
+
+A domain is a host name with an optional port; no scheme, path, wildcard or IP
+address (refused before sending). At most 50 per account (409
+`identity.agent_endpoint_domain.limit_reached`); adding a registered domain
+answers `added: false`. Passkey origins are not affected.
+
+Lunixi keeps a shared directory of known agent publishers. Enabling an entry
+registers that publisher for your account without manual setup:
+
+```js
+const directory = await client.identity.agents.listPublisherDirectory();
+// items: [{ directoryId, displayName, issuerId, signatureAgent, keyDirectoryUrl, status: 'listed' | 'suspended', enabled, ... }]
+await client.identity.agents.enablePublisherDirectoryEntry('example-agent');    // { changed, entry }
+await client.identity.agents.disablePublisherDirectoryEntry('example-agent');   // { changed, directoryId }
+```
+
+Enabling a suspended entry throws 409
+`identity.agent_publisher_directory.entry_suspended`; a publisher you
+registered manually 409 `identity.agent_publisher_directory.issuer_conflict`.
+A suspended entry makes the publisher inactive for every account that enabled
+it (mandates then refuse with `issuer_inactive`).
 
 #### Agent guard (`guardAgentTool`)
 
@@ -1314,9 +1690,12 @@ is rethrown unchanged.
 - **Policies.** There is no default; a guard without `policy` is not created.
   `strict`: deny an agent that is not verified, a missing or not-found
   mandate, a mandate that does not cover the call (any limit, scope or
-  velocity reason code) and a hold that was not made; require confirmation
+  velocity reason code), a hold that was not made, and a money movement or
+  commitment by a verified agent whose signature does not cover the body
+  (`bodyBound: false` → `body_not_bound`, as the server's strict table); require confirmation
   when the mandate asks for it; otherwise allow. `balanced`: as strict for
-  `money_movement`, `commitment` and `setting_change`; for `data_read` a
+  `money_movement`, `commitment` and `setting_change` (without the body rule
+  below); for `data_read` a
   verified agent without a mandate is allowed, an agent whose proof failed
   or that sent no proof is denied (a named mandate still applies). A catalog
   action of a more cautious nature than the kind you stated is treated as
@@ -1345,6 +1724,55 @@ is rethrown unchanged.
 - **Request body.** `streamableHttpProofExtractor({ rawBody: (callContext) =>
   rawBody })` forwards the request's `Content-Digest` header and the digest of
   the raw body, so a signature that covers the body can be checked.
+- **Arguments = signed arguments.** With the raw body (above) and an answer
+  with `bodyBound: true`, the guard parses `params.arguments` from those exact
+  bytes and compares their `argumentsDigest` with the arguments your handler
+  is about to receive; a difference (for example defaults your framework
+  added) refuses the call before the policy runs (`arguments_body_mismatch`).
+  The handle, the policy context and the decision event carry
+  `argumentsBodyCheck: 'matched' | 'mismatch' | 'not_available'`. The body
+  and the arguments are never logged.
+- **`requireBodyBound`.** `true` refuses, before the policy, every call whose
+  answer does not say `bodyBound: true` (`body_not_bound`; stdio calls too);
+  `'auto'` does so only under the `strict` preset for a money movement or
+  commitment; `false` or not given: as before. The hold is released.
+- **`confirmationChallenge`.** `true` or `{ recipientDisplay: (callContext,
+  args) => maskedRecipient }`: the guard fetches the hold's challenge,
+  checks it (`verifyConfirmationChallenge` and its context against this call;
+  otherwise `confirmation_challenge_mismatch`, `confirmation_unsettled` when it
+  cannot be fetched) and calls `onConfirmationRequired` with `ctx.challenge`
+  and `ctx.statement`. Your page must show the statement verbatim before the
+  passkey prompt:
+
+  ```js
+  const tool = guardAgentTool(handler, {
+    identity: client, mapping, policy: 'strict', requestId, requireBodyBound: 'auto',
+    extractProof: streamableHttpProofExtractor({ rawBody: (callContext) => callContext.rawBody }),
+    confirmationChallenge: { recipientDisplay: (callContext) => callContext.maskedRecipient },
+    onConfirmationRequired: async (ctx) => {
+      await showStatement(ctx.statement);                       // first, verbatim
+      const assertion = await askUserForPasskey(ctx.challenge.challenge);
+      return assertion ? { type: 'webauthn', challengeId: ctx.challenge.challengeId, ...assertion } : null;
+    },
+  });
+  ```
+- **Server controls.** A verify answer that says your emergency stop is on
+  (`agent_operations_suspended`), the publisher of the mandate (or of an
+  ancestor) is inactive (`issuer_inactive`) or an ancestor of a delegated
+  mandate is not active (`parent_not_active`) refuses the call before any
+  policy, your own and `observe` included, with that exact reason first
+  (`AgentGuardReasonCode.AGENT_OPERATIONS_SUSPENDED`, `ISSUER_INACTIVE`,
+  `PARENT_NOT_ACTIVE`). The answer was received, so `failOpenFor` never
+  applies. A data read without a mandate learns about the emergency stop only
+  through the panel policy's recommendation code.
+- **`include`.** `['trust']`, `['agentHistory']` or both: sent with the
+  verification; your policy then reads `ctx.trust` / `ctx.agentHistory` (null
+  when the answer has none) and the decision event carries the history counts
+  only (`agentHistory: { last24h, last30d }`). Not given: as before.
+- **Mappings without an amount.** A mapping with no `amount` reader (the card
+  setting and account read templates, or your own) sends no amount and no
+  currency to `verify` and `commitReservation`, so it works with a no-money
+  mandate.
 - **Failures.** Verification unavailable (network, timeout, 5xx, 429, or an
   error raised before the request reached Lunixi): fail closed
   (`verify_unavailable`); `failOpenFor: ['data_read']` is the only
@@ -1358,6 +1786,30 @@ is rethrown unchanged.
   of the same call. Keys come from the tool name, the request id and the
   arguments digest (`agentGuardCallKeys`); reuse `guard.idempotencyKey` for
   what your tool starts.
+- **The handler's `guard` argument.** `handler(args, callContext, guard)`
+  receives a frozen `guard = { idempotencyKey, verification, call,
+  reasonCodes, confirmed, reservationId, verificationId, mandateId, session }`.
+  `reservationId` is the hold this call commits after your handler succeeded
+  (null when nothing is held: no mandate, failed open, or a hold that is no
+  longer open on a retry); `verificationId` is the verify answer's id (null
+  when failed open); `mandateId` the mandate the mapping named (or null);
+  `session` is `{ presented, status, binding }` with the `session` option,
+  never the token, else null. Store `reservationId` with your own record of
+  the operation: `client.identity.agents.getReservationReceipt(reservationId)`
+  returns the signed receipt of the committed hold in a dispute. The guard
+  never wraps or changes your handler's return value; the same ids are in the
+  `onAudit` events (`callKey`, `verificationId`, `reservationId`), and
+  `createAgentGate` handles carry them as `handle.reservation.reservationId`,
+  `handle.verification?.verificationId`, `handle.call?.mandateId` and
+  `handle.session`. Handlers that take two arguments are not affected.
+
+  ```js
+  const sendMoney = guardAgentTool(async (args, callContext, guard) => {
+    const transfer = await ledger.transfer(args, guard.idempotencyKey);
+    await records.save({ transferId: transfer.id, reservationId: guard.reservationId, mandateId: guard.mandateId });
+    return transfer;
+  }, options);
+  ```
 - **Audit.** `onAudit(event)` receives `decision`, `confirmed`, `confirm_failed`, `committed`, `commit_failed`,
   `released` and `release_failed` events with ids, the decision, reason codes
   and timings, never argument values, references or signature headers.
@@ -1366,12 +1818,39 @@ is rethrown unchanged.
   `release(cause)`, for frameworks the wrapper does not fit.
 - **stdio:** no HTTP headers, so `stdioProofExtractor()` sends no proof, the
   agent cannot be verified and nothing is held; strict and balanced deny.
+- **Agent sessions.** `session: { token: (callContext, args) => string |
+  undefined, required?: boolean }` sends the token the agent presented as
+  `sessionToken` in the same `agents.verify` call (no separate
+  introspection). Checked in this order, before the policy runs and before
+  anything is held: `required` and no token → `session_missing` (nothing is
+  verified); a token that is not well formed → `session_not_active` (it is not
+  sent); `session.status` not `active` → `session_not_active`;
+  `session.binding` not `matched` → `session_binding_mismatch` (also when the
+  server skipped the hold for a session of another mandate). With a token in
+  play `failOpenFor` does not apply. Policies see `ctx.session`, the handle
+  carries `session: { presented, status, binding }`; the token never appears
+  in audit events or errors. Without the option the guard behaves exactly as
+  before.
+
+  ```js
+  const tool = guardAgentTool(handler, {
+    identity: client, mapping, policy: 'strict', requestId,
+    session: { token: (callContext) => callContext.request.headers['lunixi-agent-session'], required: true },
+  });
+  ```
 
 `withAgentGuard` (version 1) keeps working unchanged but is deprecated: it
 can debit the mandate before your rule runs (`consume: true`), and a later
 deny or a failing tool does not give the amount back. Use `guardAgentTool`.
 
 See `samples/11-agent-guard` and [the Turkish guide](docs/agent-guard.tr.md).
+
+If you run your own wallet and want your users' AI agents to log in and act in
+it, [`samples/12-agent-wallet-kit`](samples/12-agent-wallet-kit/README.md) puts
+the pieces together with the SDK only: the consent step (mandate with a
+passkey), the agent login (`openSession`), guarded wallet tools, the user's
+"my agents" page, the emergency stop and the receipt for a dispute. The
+wallet in it is the sample's own; it does not use `client.wallet`.
 
 #### Agent MCP gate (`lunixi-agent-gate`)
 
@@ -1423,6 +1902,8 @@ and the log line is `tool_call_outcome_unknown`.
 | `failOpenFor` | `[]` or `["data_read"]`. |
 | `reserveTtlSeconds` | 10–900 (server default 300); must cover `timeouts.toolCallMs` + `timeouts.verifyMs`. |
 | `filterToolsList` | Default `true`: `tools/list` shows mapped tools only. |
+| `session` | `{ header: "lunixi-agent-session", required: false }`: the agent session token is read from that header and sent as `sessionToken` with the call's verification. See **Agent session** below. |
+| `requireBodyBound` | `true`: refuse every tool call whose verification does not say `bodyBound: true` (`body_not_bound`); `"auto"`: only under `strict` for money movements and commitments. Not given: as before. The gate always sends the body digest, and with `bodyBound: true` checks that the forwarded arguments are the signed ones (`argumentsBodyCheck` in the log line). |
 | `forwardRequestHeaders`, `forwardResponseHeaders` | Extra header names passed through (default: MCP headers only; the agent's `Authorization`, cookies and signature headers are not forwarded). |
 | `timeouts` | `headersMs`, `requestMs`, `keepAliveMs` (agent side), `upstreamHeadersMs`, `toolCallMs`, `verifyMs`, `shutdownMs`. |
 | `limits` | `maxBodyBytes` (1 MiB), `maxHeaderBytes` (16 KiB), `maxResultBytes` (8 MiB, buffered tool results and events). |
@@ -1440,6 +1921,14 @@ and the log line is `tool_call_outcome_unknown`.
   (`bodyBound` in the verification).
 - **Signed authority**: `publicAuthority`; the request's `Host` only when it
   is in that list; a forwarded host only from `trustedProxy` addresses.
+- **Agent session**: with `session`, a call whose session is not active
+  (`session_not_active`) or was opened by another agent
+  (`session_binding_mismatch`) is refused before anything is held or
+  forwarded; with `required: true` a call without the header is refused
+  (`session_missing`). The token is never logged (the log line carries only
+  `session: { presented, status, binding }`) and never forwarded to the
+  upstream: the header cannot be listed in `forwardRequestHeaders` or be an
+  MCP or transport header. With a token in play `failOpenFor` does not apply.
 - **Duplicates**: a call whose verification is a replay of an earlier one
   (same request id and arguments) is refused with `duplicate_call` instead of
   being forwarded a second time.
@@ -2139,6 +2628,7 @@ node samples/08-wallet/transfer-w2w.js
 node samples/09-bank-accounts/list-accounts.js
 node samples/10-insurance/offer-insurance-in-payment.js
 node samples/11-agent-guard/create-agent-mandate.js
+node samples/12-agent-wallet-kit/server.js   # needs: npm install express
 ```
 
 Sample groups:
@@ -2154,6 +2644,7 @@ Sample groups:
 - `09-bank-accounts`: connections and accounts with freshness, balances, incoming transfers matched to orders, fresh-read request, transaction webhook endpoint
 - `10-insurance`: ticket cancellation insurance sold with your payment (eligibility, quote, order, premium item, bind), insurance data on the checkout item (prefill, quote on the payment), premium collected outside Lunixi with policy request, cancel and refund, policy PDF, orders, reconciliation summary and CSV, reference codes, webhook endpoint
 - `11-agent-guard`: agent mandate create / read / list; a "start payment" MCP tool behind `guardAgentTool` with the strict policy and a confirmation hook; banking tools (transfer, card setting, account read) from the templates, and the same transfer on `createAgentGate` (mount into your server)
+- `12-agent-wallet-kit`: for a company that runs its own wallet: consent with a passkey, agent login and logout with the user's mandate, balance / transfer / IBAN payout / top-up tools behind `guardAgentTool`, the user's "my agents" endpoints, emergency stop and transaction receipt (Express; the wallet is in memory)
 - `express`: minimal Express integration server
 - `nestjs`: provider/module/service/controller sample for NestJS applications
 

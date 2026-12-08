@@ -2,14 +2,17 @@
 
 const crypto = require('node:crypto');
 const { ConfigurationError, ApiError } = require('../errors');
-const { IDENTITY_AGENT_SURFACES } = require('../identity/identity-values');
+const { IDENTITY_AGENT_SURFACES, IDENTITY_AGENT_VERIFY_INCLUDE_VALUES } = require('../identity/identity-values');
 const { argumentsDigest, canonicalArgumentsJson } = require('../identity/arguments-digest');
-const { toConfirmation } = require('../identity/agent-request');
+const { toConfirmation, toRecipientDisplay } = require('../identity/agent-request');
+const { verifyConfirmationChallenge } = require('../identity/confirmation-challenge');
 const { streamableHttpProofExtractor } = require('./agent-proof');
 const {
   OUTCOMES, AgentGuardDecision, normaliseDecision, agentsOf, checkProof, isTransientApiError, errorSummary,
 } = require('./agent-decision');
-const { agentGuardPolicies, AgentGuardReasonCode: R } = require('./agent-policies');
+const {
+  agentGuardPolicies, AgentGuardReasonCode: R, BODY_BOUND_KINDS, effectiveKind, agentControlReason,
+} = require('./agent-policies');
 const { AgentGuardArgumentError, isAgentToolMapping, readAgentToolCall } = require('./agent-tool-mapping');
 
 /**
@@ -47,9 +50,68 @@ const { AgentGuardArgumentError, isAgentToolMapping, readAgentToolCall } = requi
  * hold that was not made (no mandate) cannot carry a confirmation: the hook is
  * not called and the call needs confirmation.
  *
+ * Agent sessions (`session` option): `session.token(callContext, args)`
+ * returns the agent session token the agent presented (`ags_…`, see
+ * `identity.agents.openSession`). It is sent as `sessionToken` in the same
+ * `agents.verify` call (no separate introspection). The call is refused
+ * before any policy runs, and nothing is held, when the session is not
+ * active (`session_not_active`, also for a token that is not well formed) or
+ * was not opened by the agent that signed this call
+ * (`session_binding_mismatch`); with `required: true` a call without a token
+ * is refused before verifying (`session_missing`). Without the option the
+ * gate behaves exactly as before.
+ *
+ * Signed body (`requireBodyBound` option): `true` refuses, before the policy
+ * runs, every call whose verify answer does not say `bodyBound: true` (the
+ * agent's verified signature covers the request body and the body you
+ * received is the one it signed), with reason `body_not_bound`; `'auto'` does
+ * so only under the `strict` preset and for a money movement or commitment
+ * (the kind of the mapping, or the more cautious catalog nature of the
+ * action); `false` never does. The hold is released as for any refused call.
+ * Without the option the gate behaves exactly as before.
+ *
+ * Arguments executed = arguments signed: when the proof extractor returns the
+ * raw request body (`rawBody`; `streamableHttpProofExtractor({ rawBody })`
+ * does, the agent MCP gate always does) and the answer says `bodyBound: true`,
+ * the gate parses `params.arguments` from those exact bytes, digests them with
+ * `argumentsDigest` and compares the result with the digest of the arguments
+ * your tool is about to receive. A difference refuses the call before the
+ * policy runs (`arguments_body_mismatch`; the hold is released). The handle
+ * and the decision event say what happened: `argumentsBodyCheck` is
+ * `'matched'`, `'mismatch'` or `'not_available'` (no raw body, or the body is
+ * not bound to the signature). The body and the arguments are never logged.
+ *
+ * Confirmation statement (`confirmationChallenge` option): the gate fetches
+ * the hold's challenge itself (`agents.createReservationConfirmationChallenge`,
+ * with `recipientDisplay` when you give one) before calling
+ * `onConfirmationRequired`, checks it (`verifyConfirmationChallenge`, and its
+ * `context` names this hold, mandate, action, amount, currency and arguments
+ * digest; otherwise `confirmation_challenge_mismatch`) and passes it to the
+ * hook as `ctx.challenge`, with `ctx.statement`. Show the statement to the
+ * user exactly as returned BEFORE the passkey prompt, and use
+ * `ctx.challenge.challenge` for the prompt. A challenge that cannot be fetched
+ * refuses the call (`confirmation_unsettled`). Without the option the hook
+ * fetches the challenge itself, as before.
+ *
+ * Server controls: a verify answer that says the emergency stop is on
+ * (`agent_operations_suspended`), the publisher of the mandate (or of an
+ * ancestor) is inactive (`issuer_inactive`) or an ancestor of a delegated
+ * mandate is not active (`parent_not_active`) refuses the call before any
+ * policy runs (your own function and `observe` included), with that exact
+ * reason first. The answer was received, so `failOpenFor` never applies. A
+ * confirm step answered with one of them refuses the call with it as well.
+ *
+ * Trust layers and history (`include` option): `['trust']`,
+ * `['agentHistory']` or both are sent as `include` in the same verify call;
+ * the policy context then carries `ctx.trust` / `ctx.agentHistory` (null when
+ * the answer has none) and the decision event carries the history counts
+ * only (`agentHistory: { last24h?, last30d }`, each `{ verifications,
+ * failedProofs }`), never the publisher id or timestamps. Without the option
+ * the gate behaves exactly as before.
+ *
  * Nothing is written to logs. Audit events (`onAudit`) carry ids, the
- * decision, reason codes and timings: never argument values, references or
- * signature headers.
+ * decision, reason codes and timings: never argument values, references,
+ * signature headers or session tokens.
  */
 
 const SURFACES = IDENTITY_AGENT_SURFACES;
@@ -66,6 +128,16 @@ const FAIL_OPEN_KINDS = Object.freeze(['data_read']);
 const OPEN_RESERVATION_STATUSES = new Set(['reserved', 'committed']);
 const RELEASE_CAUSES = Object.freeze(['denied', 'confirmation_missing', 'tool_failed', 'abandoned']);
 const CONFIRMATION_OUTCOMES = new Set(['confirmation_required', 'confirmation_invalid']);
+// `ags_` + base64url of 32 bytes (the gateway's pattern).
+const SESSION_TOKEN = /^ags_[A-Za-z0-9_-]{43}$/;
+const SESSION_OPTION_KEYS = Object.freeze(['token', 'required']);
+const SESSION_SKIP_REASONS = new Set(['session_not_active', 'session_binding_mismatch']);
+const REQUIRE_BODY_BOUND_VALUES = Object.freeze([true, false, 'auto']);
+const CHALLENGE_OPTION_KEYS = Object.freeze(['recipientDisplay']);
+const CONTROL_OUTCOMES = new Set([R.AGENT_OPERATIONS_SUSPENDED, R.ISSUER_INACTIVE, R.PARENT_NOT_ACTIVE]);
+// Values of `argumentsBodyCheck` on the handle and in the decision event.
+const ARGUMENTS_BODY = Object.freeze({ MATCHED: 'matched', MISMATCH: 'mismatch', NOT_AVAILABLE: 'not_available' });
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
 
 /** Audit event names. */
 const AgentGuardAuditEvent = Object.freeze({
@@ -136,6 +208,74 @@ function integerOption(options, name, min, max, fallback) {
   return options[name];
 }
 
+/** The `session` option: `{ token: (callContext, args) => string | undefined, required?: boolean }`, or null. */
+function sessionOption(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw setupError('session must be an object { token, required? }.');
+  const unknown = Object.keys(value).filter((key) => !SESSION_OPTION_KEYS.includes(key));
+  if (unknown.length > 0) throw setupError(`session does not accept ${unknown.join(', ')}.`);
+  if (typeof value.token !== 'function') throw setupError('session.token must be a function (callContext, args) => string | undefined.');
+  if (value.required !== undefined && typeof value.required !== 'boolean') throw setupError('session.required must be a boolean.');
+  return Object.freeze({ token: value.token, required: value.required === true });
+}
+
+/** `requireBodyBound`: true | false | 'auto', or undefined (not given). */
+function requireBodyBoundOption(value) {
+  if (value === undefined) return undefined;
+  if (!REQUIRE_BODY_BOUND_VALUES.includes(value)) throw setupError("requireBodyBound must be true, false or 'auto'.");
+  return value;
+}
+
+/** `confirmationChallenge`: true | { recipientDisplay?: (callContext, args) => string | undefined }, or null. */
+function confirmationChallengeOption(value) {
+  if (value === undefined || value === null || value === false) return null;
+  if (value === true) return Object.freeze({ recipientDisplay: null });
+  if (typeof value !== 'object' || Array.isArray(value)) throw setupError('confirmationChallenge must be true or { recipientDisplay? }.');
+  const unknown = Object.keys(value).filter((key) => !CHALLENGE_OPTION_KEYS.includes(key));
+  if (unknown.length > 0) throw setupError(`confirmationChallenge does not accept ${unknown.join(', ')}.`);
+  if (value.recipientDisplay !== undefined && typeof value.recipientDisplay !== 'function') {
+    throw setupError('confirmationChallenge.recipientDisplay must be a function (callContext, args) => string | undefined.');
+  }
+  return Object.freeze({ recipientDisplay: value.recipientDisplay ?? null });
+}
+
+/** `include`: a non-empty list of distinct `trust` / `agentHistory`, or null. */
+function includeOption(value) {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || value.length === 0 || value.length > IDENTITY_AGENT_VERIFY_INCLUDE_VALUES.length
+    || value.some((entry) => !IDENTITY_AGENT_VERIFY_INCLUDE_VALUES.includes(entry)) || new Set(value).size !== value.length) {
+    throw setupError(`include must be a list of distinct ${IDENTITY_AGENT_VERIFY_INCLUDE_VALUES.join(', ')}.`);
+  }
+  return Object.freeze([...value]);
+}
+
+/** Counts of a number pair `{ verifications, failedProofs }`, or undefined. */
+function countPair(value) {
+  if (!value || typeof value !== 'object') return undefined;
+  const out = {};
+  for (const key of ['verifications', 'failedProofs']) if (Number.isFinite(value[key])) out[key] = value[key];
+  return Object.keys(out).length > 0 ? Object.freeze(out) : undefined;
+}
+
+/**
+ * The history counts of a verify answer for the decision event: numbers only
+ * (from `agentHistory`, else the 30-day counts of `trust.history`), or null.
+ */
+function historyCounts(verification) {
+  const history = verification?.agentHistory;
+  if (history && typeof history === 'object') {
+    const last24h = countPair(history.last24h);
+    const last30d = countPair(history.last30d);
+    if (last24h || last30d) return Object.freeze({ ...(last24h ? { last24h } : {}), ...(last30d ? { last30d } : {}) });
+  }
+  const trust = verification?.trust?.history;
+  if (trust && typeof trust === 'object') {
+    const last30d = countPair({ verifications: trust.verifications30d, failedProofs: trust.failedProofs30d });
+    if (last30d) return Object.freeze({ last30d });
+  }
+  return null;
+}
+
 function checkGateOptions(options) {
   if (options === null || typeof options !== 'object' || Array.isArray(options)) throw setupError('options are required.');
   const policy = resolvePolicy(options.policy);
@@ -165,11 +305,15 @@ function checkGateOptions(options) {
     commitRetryDelayMs: integerOption(options, 'commitRetryDelayMs', 0, MAX_COMMIT_RETRY_DELAY_MS, DEFAULT_COMMIT_RETRY_DELAY_MS),
     onConfirmationRequired: optionalFunction(options, 'onConfirmationRequired'),
     onAudit: optionalFunction(options, 'onAudit'),
+    session: sessionOption(options.session),
+    requireBodyBound: requireBodyBoundOption(options.requireBodyBound),
+    confirmationChallenge: confirmationChallengeOption(options.confirmationChallenge),
+    include: includeOption(options.include),
   };
 }
 
 /** The verify request of one mapped call. */
-function verifyRequest(config, call, proof, keys, digest) {
+function verifyRequest(config, call, proof, keys, digest, sessionToken) {
   const context = { toolName: call.toolName };
   for (const field of ['productContext', 'recipientRef', 'accountRef', 'instrumentRef', 'institutionRef', 'lookbackDays']) {
     if (call[field] !== null) context[field] = call[field];
@@ -192,7 +336,25 @@ function verifyRequest(config, call, proof, keys, digest) {
     request.reserve = true;
     if (config.reserveTtlSeconds !== undefined) request.reserveTtlSeconds = config.reserveTtlSeconds;
   }
+  if (sessionToken) request.sessionToken = sessionToken;
+  if (config.include) request.include = [...config.include];
   return request;
+}
+
+/**
+ * Why the session of a verify answer does not let the call through, or null.
+ * The session must be `active` and `matched`; a hold or debit the server
+ * skipped for a session reason (for example a session of another mandate)
+ * refuses the call too. A missing `session` block counts as not active.
+ */
+function sessionRefusal(verification) {
+  const session = verification?.session;
+  if (!session || session.status !== 'active') return R.SESSION_NOT_ACTIVE;
+  if (session.binding !== 'matched') return R.SESSION_BINDING_MISMATCH;
+  for (const summary of [verification.mandateReservation, verification.mandateConsumption]) {
+    if (summary && SESSION_SKIP_REASONS.has(summary.skippedReason)) return summary.skippedReason;
+  }
+  return null;
 }
 
 /** The hold of a verify answer. A hold seen again on a retried call counts only while it is still open. */
@@ -222,6 +384,57 @@ function isPlainObject(value) {
 }
 
 /**
+ * Whether the arguments in the signed body (a JSON-RPC `tools/call` request,
+ * `params.arguments`) have the digest of the arguments the tool receives.
+ * A body that cannot be read as such a request is a mismatch. Neither the
+ * body nor the arguments leave this function.
+ */
+function argumentsBodyCheck(rawBody, digest) {
+  let message;
+  try {
+    const bytes = typeof rawBody === 'string' ? null
+      : rawBody instanceof ArrayBuffer ? new Uint8Array(rawBody)
+        : new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
+    message = JSON.parse(bytes === null ? rawBody : UTF8.decode(bytes));
+  } catch {
+    return ARGUMENTS_BODY.MISMATCH;
+  }
+  if (!isPlainObject(message) || !isPlainObject(message.params)) return ARGUMENTS_BODY.MISMATCH;
+  const signed = message.params.arguments === undefined ? null : message.params.arguments;
+  try {
+    return argumentsDigest(signed) === digest ? ARGUMENTS_BODY.MATCHED : ARGUMENTS_BODY.MISMATCH;
+  } catch {
+    return ARGUMENTS_BODY.MISMATCH;
+  }
+}
+
+/**
+ * Whether the `requireBodyBound` option refuses this call: `true` always
+ * needs `bodyBound: true`; `'auto'` only under the strict preset, for a money
+ * movement or commitment.
+ */
+function bodyBindingRequired(config, ctx) {
+  if (config.requireBodyBound === true) return true;
+  if (config.requireBodyBound !== 'auto' || config.policy.name !== 'strict') return false;
+  return BODY_BOUND_KINDS.includes(effectiveKind(ctx));
+}
+
+/**
+ * A derived challenge that is consistent (`verifyConfirmationChallenge`) and
+ * whose context names this hold and this call.
+ */
+function challengeMatchesCall(challenge, state) {
+  if (!isPlainObject(challenge) || !verifyConfirmationChallenge(challenge)) return false;
+  const { context } = challenge;
+  return context.reservationId === state.reservation.reservationId
+    && context.mandateId === state.call.mandateId
+    && context.action === (state.call.action ?? null)
+    && context.amount === (state.call.amount ?? null)
+    && context.currency === (state.call.amount === null || state.call.amount === undefined ? null : state.call.currency)
+    && context.argumentsDigest === state.digest;
+}
+
+/**
  * Creates a gate for one tool. Options (checked once, here):
  *
  *   identity                LunixiClient, client.identity or client.identity.agents
@@ -239,6 +452,16 @@ function isPlainObject(value) {
  *                           reservationId (see "User confirmation" above)
  *   onAudit                 (event) => void
  *   commitAttempts          1-5 (default 3); commitRetryDelayMs 0-5000 (default 200)
+ *   session                 { token: (callContext, args) => string | undefined,
+ *                           required?: boolean } — see "Agent sessions" above.
+ *                           With a token in play `failOpenFor` does not apply.
+ *   requireBodyBound        true | false | 'auto' — see "Signed body" above.
+ *                           Not given: as before.
+ *   confirmationChallenge   true | { recipientDisplay?: (callContext, args) =>
+ *                           string | undefined } — see "Confirmation
+ *                           statement" above. Not given: as before.
+ *   include                 ['trust'] | ['agentHistory'] | both — see "Trust
+ *                           layers and history" above. Not given: as before.
  */
 function createAgentGate(options) {
   const config = checkGateOptions(options);
@@ -395,18 +618,61 @@ function createAgentGate(options) {
    * `require_confirmation`: ask the hook, then confirm the hold with the
    * assertion before the tool runs. Returns the final decision.
    */
-  async function confirm(state, ctx, decision, timings) {
+  /**
+   * The `confirmationChallenge` option: fetches and checks the hold's
+   * challenge. Resolves to `{ challenge }` or `{ decision }` (a refusal).
+   * A `ConfigurationError` (a `recipientDisplay` the SDK refuses) is thrown.
+   */
+  async function fetchChallenge(state, args, callContext, timings) {
+    if (typeof config.agents.createReservationConfirmationChallenge !== 'function') {
+      throw setupError('identity must provide agents.createReservationConfirmationChallenge for the confirmationChallenge option.');
+    }
+    const display = config.confirmationChallenge.recipientDisplay
+      ? await config.confirmationChallenge.recipientDisplay(callContext, args)
+      : undefined;
+    // Checked here as well, so that an unmasked value never leaves the process whatever `identity` is.
+    const options = display === undefined || display === null ? undefined : { recipientDisplay: toRecipientDisplay(display) };
+    const start = now();
+    let challenge;
+    try {
+      challenge = await config.agents.createReservationConfirmationChallenge(state.reservation.reservationId, options);
+    } catch (error) {
+      if (error instanceof ConfigurationError) throw error;
+      timings.challengeMs = elapsed(start);
+      return { decision: AgentGuardDecision.deny(R.CONFIRMATION_UNSETTLED) };
+    }
+    timings.challengeMs = elapsed(start);
+    if (!challengeMatchesCall(challenge, state)) return { decision: AgentGuardDecision.deny(R.CONFIRMATION_CHALLENGE_MISMATCH) };
+    return { challenge: Object.freeze({ ...challenge }) };
+  }
+
+  async function confirm(state, ctx, decision, timings, args, callContext) {
     const needed = AgentGuardDecision.requireConfirmation([R.CONFIRMATION_REQUIRED, ...decision.reasonCodes]);
     if (!config.onConfirmationRequired || !state.reservation?.held) return needed;
     if (typeof config.agents.confirmReservation !== 'function') {
       await release(state, 'confirmation_missing');
       throw setupError('identity must provide agents.confirmReservation to confirm a call.');
     }
+    let challenge = null;
+    if (config.confirmationChallenge) {
+      let fetched;
+      try {
+        fetched = await fetchChallenge(state, args, callContext, timings);
+      } catch (error) {
+        await release(state, 'confirmation_missing');
+        throw error;
+      }
+      if (fetched.decision) return fetched.decision;
+      challenge = fetched.challenge;
+    }
     const confirmationStart = now();
     let confirmation;
     try {
       confirmation = await config.onConfirmationRequired(Object.freeze({
-        ...ctx, decision, reservationId: state.reservation.reservationId,
+        ...ctx,
+        decision,
+        reservationId: state.reservation.reservationId,
+        ...(challenge ? { challenge, statement: challenge.statement ? Object.freeze({ ...challenge.statement }) : null } : {}),
       }));
     } catch (error) {
       state.reasonCodes = decision.reasonCodes;
@@ -443,6 +709,7 @@ function createAgentGate(options) {
       return Object.freeze({ ...AgentGuardDecision.allow(), reasonCodes: decision.reasonCodes, reason: decision.reason });
     }
     // Not confirmed: the tool does not run and the hold is given back.
+    if (answer && CONTROL_OUTCOMES.has(answer.outcome)) return AgentGuardDecision.deny(answer.outcome);
     if (answer && CONFIRMATION_OUTCOMES.has(answer.outcome)) {
       return AgentGuardDecision.requireConfirmation([answer.outcome, answer.confirmationReason, ...decision.reasonCodes]);
     }
@@ -464,6 +731,9 @@ function createAgentGate(options) {
       reservation: state.reservation ?? reservationOf(null),
       keys: state.keys ?? null,
       argumentError: state.argumentError ?? null,
+      argumentsBodyCheck: state.argumentsBodyCheck ?? ARGUMENTS_BODY.NOT_AVAILABLE,
+      // Only with the `session` option, so that a gate without it answers exactly as before.
+      ...(config.session ? { session: state.session ?? null } : {}),
       /**
        * Confirms the hold once your tool succeeded (a call the user confirmed
        * needs no assertion here). Resolves to `{ status: 'committed' |
@@ -498,6 +768,9 @@ function createAgentGate(options) {
       reservationHeld: state.reservation?.held === true,
       ...(state.verifyError ? { error: state.verifyError } : {}),
       ...(state.argumentError ? { argumentField: state.argumentError.field } : {}),
+      ...(state.session ? { session: state.session } : {}),
+      ...(config.include && historyCounts(state.verification) ? { agentHistory: historyCounts(state.verification) } : {}),
+      argumentsBodyCheck: state.argumentsBodyCheck ?? ARGUMENTS_BODY.NOT_AVAILABLE,
       timings: { ...timings, totalMs: elapsed(state.start) },
     });
     if (state.outcome !== OUTCOMES.ALLOW) {
@@ -509,7 +782,10 @@ function createAgentGate(options) {
   /**
    * Verifies and holds one call, then decides. Resolves to a handle:
    * `{ outcome, reason, reasonCodes, observed, failedOpen, confirmed,
-   * verification, call, reservation, keys, commit(), release(cause) }`.
+   * verification, call, reservation, keys, argumentsBodyCheck, session,
+   * commit(), release(cause) }`;
+   * `session` (only with the `session` option) is `{ presented, status,
+   * binding }` or null, never the token.
    * Throws `ConfigurationError` only for a mistake in your setup (a mapping
    * function that throws is passed through as is).
    */
@@ -537,12 +813,28 @@ function createAgentGate(options) {
       return finish(state, AgentGuardDecision.deny(R.ARGUMENTS_INVALID), timings);
     }
 
+    let sessionToken = null;
+    if (config.session) {
+      const presented = await config.session.token(callContext, args);
+      if (presented === undefined || presented === null || presented === '') {
+        state.session = Object.freeze({ presented: false, status: null, binding: null });
+        if (config.session.required) return finish(state, AgentGuardDecision.deny(R.SESSION_MISSING), timings);
+      } else if (typeof presented !== 'string' || !SESSION_TOKEN.test(presented)) {
+        // A token that is not well formed cannot belong to an active session; it is not sent.
+        state.session = Object.freeze({ presented: true, status: null, binding: null });
+        return finish(state, AgentGuardDecision.deny(R.SESSION_NOT_ACTIVE), timings);
+      } else {
+        sessionToken = presented;
+        state.session = Object.freeze({ presented: true, status: null, binding: null });
+      }
+    }
+
     const proof = checkProof(await config.extractProof(callContext));
     state.transport = proof.transport;
 
     const verifyStart = now();
     try {
-      state.verification = await config.agents.verify(verifyRequest(config, state.call, proof, state.keys, digest));
+      state.verification = await config.agents.verify(verifyRequest(config, state.call, proof, state.keys, digest, sessionToken));
     } catch (error) {
       timings.verifyMs = elapsed(verifyStart);
       if (error instanceof ConfigurationError) {
@@ -557,7 +849,9 @@ function createAgentGate(options) {
       // not be reached: unavailable, like a transient API error.
       state.verifyError = errorSummary(error);
       if (error instanceof ApiError && !isTransientApiError(error)) return finish(state, AgentGuardDecision.deny(R.VERIFY_REJECTED), timings);
-      if (config.failOpenFor.has(state.call.kind)) {
+      // A session that could not be checked never fails open.
+      const sessionInPlay = sessionToken !== null || config.session?.required === true;
+      if (config.failOpenFor.has(state.call.kind) && !sessionInPlay) {
         state.failedOpen = true;
         return finish(state, AgentGuardDecision.allow(), timings);
       }
@@ -566,6 +860,23 @@ function createAgentGate(options) {
     timings.verifyMs = elapsed(verifyStart);
     state.reservation = reservationOf(state.verification);
 
+    if (sessionToken !== null) {
+      const evidence = state.verification?.session;
+      state.session = Object.freeze({ presented: true, status: evidence?.status ?? null, binding: evidence?.binding ?? null });
+      const refusal = sessionRefusal(state.verification);
+      if (refusal) return finish(state, AgentGuardDecision.deny(refusal), timings);
+    }
+
+    // The server's controls (emergency stop, inactive publisher, inactive ancestor) refuse before any policy.
+    const control = agentControlReason(state.verification);
+    if (control) return finish(state, AgentGuardDecision.deny(control), timings);
+
+    // The arguments the tool receives must be the ones in the body the agent signed.
+    if (proof.rawBody !== null && state.verification?.bodyBound === true) {
+      state.argumentsBodyCheck = argumentsBodyCheck(proof.rawBody, digest);
+      if (state.argumentsBodyCheck === ARGUMENTS_BODY.MISMATCH) return finish(state, AgentGuardDecision.deny(R.ARGUMENTS_BODY_MISMATCH), timings);
+    }
+
     const ctx = Object.freeze({
       verification: state.verification,
       call: state.call,
@@ -573,7 +884,16 @@ function createAgentGate(options) {
       transport: proof.transport,
       proofPresented: proof.httpSignature !== null,
       recommendation: state.verification?.recommendation ? Object.freeze({ ...state.verification.recommendation }) : null,
+      argumentsBodyCheck: state.argumentsBodyCheck ?? ARGUMENTS_BODY.NOT_AVAILABLE,
+      ...(config.session
+        ? { session: sessionToken !== null && state.verification?.session ? Object.freeze({ ...state.verification.session }) : null }
+        : {}),
+      ...(config.include?.includes('trust') ? { trust: state.verification?.trust ?? null } : {}),
+      ...(config.include?.includes('agentHistory') ? { agentHistory: state.verification?.agentHistory ?? null } : {}),
     });
+    if (bodyBindingRequired(config, ctx) && state.verification?.bodyBound !== true) {
+      return finish(state, AgentGuardDecision.deny(R.BODY_NOT_BOUND), timings);
+    }
     const policyStart = now();
     let decision;
     try {
@@ -586,7 +906,7 @@ function createAgentGate(options) {
     }
     timings.policyMs = elapsed(policyStart);
 
-    if (decision.outcome === OUTCOMES.REQUIRE_CONFIRMATION) decision = await confirm(state, ctx, decision, timings);
+    if (decision.outcome === OUTCOMES.REQUIRE_CONFIRMATION) decision = await confirm(state, ctx, decision, timings, args, callContext);
     return finish(state, decision, timings);
   }
 

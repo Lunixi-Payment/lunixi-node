@@ -152,7 +152,14 @@ function createToolCallHandler({ settings, identity, exchange, log }) {
         extractProof: (context) => streamableHttpProofExtractor({ authority: context.authority, rawBody: () => ctx.body })(context),
         surface: 'mcp',
         failOpenFor: [...settings.failOpenFor],
+        // The agent session token travels in its own request header: it is sent
+        // with the verification only, never logged and never forwarded upstream.
+        ...(settings.session ? {
+          session: { token: (context) => headerValue(context.headers, settings.session.header), required: settings.session.required },
+        } : {}),
         ...(settings.reserveTtlSeconds === undefined ? {} : { reserveTtlSeconds: settings.reserveTtlSeconds }),
+        // The body digest is always sent, so a signature that covers the body can be bound to it.
+        ...(settings.requireBodyBound === undefined ? {} : { requireBodyBound: settings.requireBodyBound }),
         onAudit: (event) => { events.push(event); },
       });
       handle = await gate.begin(args, callContext);
@@ -181,6 +188,10 @@ function createToolCallHandler({ settings, identity, exchange, log }) {
       ...(handle.failedOpen ? { failedOpen: true } : {}),
       ...(handle.verifyError ? { verifyError: handle.verifyError } : {}),
       ...(handle.argumentError ? { argumentField: handle.argumentError.field } : {}),
+      // Session evidence only (presented, status, binding): never the token.
+      ...(handle.session ? { session: handle.session } : {}),
+      // Whether the forwarded arguments are the signed ones: never the body or the arguments.
+      argumentsBodyCheck: handle.argumentsBodyCheck,
     };
     const { totalMs: gateMs, ...coreTimings } = decision && decision.timings ? decision.timings : {};
     const gateTimings = { ...coreTimings, ...(gateMs === undefined ? {} : { gateMs }) };

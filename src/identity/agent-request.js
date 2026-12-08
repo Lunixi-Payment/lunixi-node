@@ -1,5 +1,6 @@
 'use strict';
 
+const net = require('node:net');
 const { ConfigurationError } = require('../errors');
 const { minor } = require('../money');
 const {
@@ -7,9 +8,32 @@ const {
   IDENTITY_AGENT_VERIFY_CONTEXT_FIELDS,
   IDENTITY_AGENT_HTTP_SIGNATURE_FIELDS,
   IDENTITY_AGENT_MANDATE_CREATE_FIELDS,
+  IDENTITY_AGENT_MANDATE_ACTION_FIELDS,
+  IDENTITY_AGENT_MANDATE_INTEGRITY_FIELDS,
+  IDENTITY_AGENT_MANDATE_LIMITS_FIELDS,
+  IDENTITY_AGENT_MANDATE_DELEGATION_FIELDS,
+  IDENTITY_AGENT_DELEGATION_MIN_DEPTH,
+  IDENTITY_AGENT_DELEGATION_MAX_DEPTH,
+  IDENTITY_AGENT_DELEGATION_CREATE_FIELDS,
+  IDENTITY_AGENT_REVOKE_ALL_FIELDS,
+  IDENTITY_AGENT_MANDATE_SEARCH_FIELDS,
+  IDENTITY_AGENT_EMERGENCY_STOP_FIELDS,
+  IDENTITY_AGENT_ENDPOINT_DOMAIN_FIELDS,
+  IDENTITY_AGENT_VERIFY_INCLUDE_VALUES,
+  IDENTITY_AGENT_ACTIONS,
   IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS,
+  IDENTITY_AGENT_RESERVATION_CHALLENGE_FIELDS,
+  IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_LENGTH,
+  IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_DIGITS,
   IDENTITY_AGENT_RESERVATION_CONFIRM_FIELDS,
   IDENTITY_AGENT_RESERVATION_RELEASE_FIELDS,
+  IDENTITY_AGENT_SESSION_OPEN_FIELDS,
+  IDENTITY_AGENT_SESSION_OPEN_CONTEXT_FIELDS,
+  IDENTITY_AGENT_SESSION_INTROSPECT_FIELDS,
+  IDENTITY_AGENT_SESSION_REFRESH_FIELDS,
+  IDENTITY_AGENT_SESSION_END_FIELDS,
+  IDENTITY_AGENT_SESSION_STATUSES,
+  IDENTITY_AGENT_SESSION_REQUESTED_END_REASONS,
   IDENTITY_AGENT_CONFIRMATION_FIELDS,
   IDENTITY_AGENT_CONFIRMATION_KEY_REGISTER_FIELDS,
   IDENTITY_AGENT_CONFIRMATION_KEY_PUBLIC_KEY_FIELDS,
@@ -27,7 +51,8 @@ const {
 } = require('./identity-values');
 
 /**
- * Request checks of the agent routes (`agents.verify`, `agentMandates.*`).
+ * Request checks of the agent routes (`agents.verify`, `agents.*Session`,
+ * `agentMandates.*`).
  *
  * The rules mirror the gateway and identity validation of
  * `POST /api/v1/identity/agents/verify` and `/api/v1/identity/agent-mandates`
@@ -54,6 +79,17 @@ const ARGUMENTS_DIGEST = /^sha256:[0-9a-f]{64}$/;
 const BODY_DIGEST = /^(?:sha-256|sha-512)=:[A-Za-z0-9+/]+={0,2}:$/;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const VERIFICATION_ID = /^agv_[0-9a-f]{32}$/;
+// The signing key id (`keyid`) of an agent call: 1-128 visible ASCII characters.
+const AGENT_KEY_ID = /^[\x21-\x7e]{1,128}$/;
+// Characters a masked recipient display cannot hold (C0 / C1 controls, line and paragraph separators).
+const DISPLAY_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const DISPLAY_DIGIT = /\p{Nd}/gu;
+// An agent session token: `ags_` + base64url of 32 bytes. A secret: never echoed in an error.
+const SESSION_TOKEN = /^ags_[A-Za-z0-9_-]{43}$/;
+const MIN_SESSION_TTL = 60;
+const MAX_SESSION_TTL = 86400;
+const MIN_SESSION_IDLE = 60;
+const MAX_SESSION_IDLE = 3600;
 const MAX_SIGNATURE_HEADER = 8192;
 const MAX_BODY_DIGEST = 160;
 const MAX_AUTHORITY = 255;
@@ -82,6 +118,15 @@ const MAX_JWK_MEMBER = 700;
 const MAX_JWK_ALG = 16;
 const MAX_JWK_KID = 128;
 const MAX_RP_ID = 253;
+// A publisher directory entry id (lower case, digits, `.` `_` `-`; at most 64).
+const DIRECTORY_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+// One label of an agent endpoint domain (the server's rule).
+const DOMAIN_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const MAX_DOMAIN_INPUT = 260;
+const MAX_DOMAIN_HOST = 253;
+// Without money limits a mandate cannot carry rules that work with amounts.
+const NO_MONEY_LIMITS = 'limits.perTransactionMax, limits.totalMax and limits.currency are required unless actions lists only catalog '
+  + 'actions that carry no amount (a no-money mandate).';
 const JWK_KEY_TYPES = ['EC', 'RSA', 'OKP'];
 const JWK_CURVES = ['P-256', 'Ed25519'];
 // The members each algorithm needs (the server checks the key itself).
@@ -90,6 +135,8 @@ const JWK_SHAPES = {
   RS256: { kty: 'RSA', crv: null, members: ['n', 'e'] },
   EdDSA: { kty: 'OKP', crv: 'Ed25519', members: ['x'] },
 };
+// A mandate is granted to the publisher's agent; the server refuses `agent.actorId` on creation.
+const AGENT_ACTOR_NOT_SUPPORTED = "agent.actorId is not supported: a mandate is granted to the publisher's agent (agent.issuerId).";
 // The `status` filter of a mandate's reservations (`rejected` holds are not listed).
 const RESERVATION_FILTER_STATUSES = IDENTITY_AGENT_RESERVATION_STATUSES.filter((status) => status !== 'rejected');
 
@@ -260,7 +307,95 @@ function toVerifyBody(request) {
   }
   put(out, 'action', action);
   put(out, 'argumentsDigest', text(body.argumentsDigest, 'argumentsDigest', { pattern: ARGUMENTS_DIGEST }));
+  if (given(body.sessionToken)) out.sessionToken = toSessionToken(body.sessionToken);
+  const include = toVerifyInclude(body.include);
+  if (include !== undefined) out.include = include;
   return out;
+}
+
+/**
+ * `include` of `agents.verify`: a list of distinct `trust` / `agentHistory`.
+ * An empty list is not sent (the answer is then unchanged).
+ */
+function toVerifyInclude(value) {
+  const seen = new Set();
+  const list = toList(value, 'include', IDENTITY_AGENT_VERIFY_INCLUDE_VALUES.length, (entry, field) => {
+    const include = oneOf(entry, field, IDENTITY_AGENT_VERIFY_INCLUDE_VALUES);
+    if (seen.has(include)) throw fail(`${field} is listed twice.`);
+    seen.add(include);
+    return include;
+  });
+  return list === undefined || list.length === 0 ? undefined : list;
+}
+
+/**
+ * An agent session token (`ags_` + 43 base64url characters), as the agent
+ * presented it. The error names the field only: the token is a secret.
+ */
+function toSessionToken(value, field = 'sessionToken') {
+  if (typeof value !== 'string' || !SESSION_TOKEN.test(value)) throw fail(`${field} has an invalid format.`);
+  return value;
+}
+
+/** An agent session id: the `session.id` of `agents.openSession`. */
+function toSessionId(value) {
+  return toUuid(value, 'sessionId');
+}
+
+/**
+ * Body of `POST /api/v1/identity/agents/sessions`: `{ agentProof, surface,
+ * mandateId, subjectRef, idempotencyKey, ttlSeconds?, idleTimeoutSeconds?,
+ * context?: { toolName? } }`. `agentProof` is the signature of the agent's
+ * login request (as for `agents.verify`); `ttlSeconds` 60-86400 (server
+ * default 900), `idleTimeoutSeconds` 60-3600.
+ */
+function toOpenSessionBody(request) {
+  const body = closed(request ?? null, 'agents.openSession request', IDENTITY_AGENT_SESSION_OPEN_FIELDS);
+  if (body.agentProof === undefined) throw fail('agentProof is required.');
+  const out = {
+    agentProof: toAgentProof(body.agentProof),
+    surface: oneOf(body.surface, 'surface', IDENTITY_AGENT_SURFACES),
+    mandateId: toMandateId(body.mandateId),
+    subjectRef: text(body.subjectRef, 'subjectRef', { pattern: REFERENCE, max: 256, required: true }),
+    idempotencyKey: text(body.idempotencyKey, 'idempotencyKey', { pattern: IDEMPOTENCY_KEY, required: true }),
+  };
+  if (body.ttlSeconds !== undefined) out.ttlSeconds = integer(body.ttlSeconds, 'ttlSeconds', MIN_SESSION_TTL, MAX_SESSION_TTL);
+  if (body.idleTimeoutSeconds !== undefined) {
+    out.idleTimeoutSeconds = integer(body.idleTimeoutSeconds, 'idleTimeoutSeconds', MIN_SESSION_IDLE, MAX_SESSION_IDLE);
+  }
+  if (body.context !== undefined) {
+    const context = closed(body.context, 'context', IDENTITY_AGENT_SESSION_OPEN_CONTEXT_FIELDS);
+    const toolName = text(context.toolName, 'context.toolName', { pattern: TOOL_NAME });
+    if (toolName !== undefined) out.context = { toolName };
+  }
+  return out;
+}
+
+/**
+ * Body of `POST /api/v1/identity/agents/sessions/introspect`:
+ * `{ sessionToken, agentProof? }`. With `agentProof` (the signature of the
+ * agent's current call) the answer carries `session.binding`.
+ */
+function toIntrospectSessionBody(request) {
+  const body = closed(request ?? null, 'agents.introspectSession request', IDENTITY_AGENT_SESSION_INTROSPECT_FIELDS);
+  if (!given(body.sessionToken)) throw fail('sessionToken is required.');
+  const out = { sessionToken: toSessionToken(body.sessionToken) };
+  if (body.agentProof !== undefined) out.agentProof = toAgentProof(body.agentProof);
+  return out;
+}
+
+/** Body of `POST /api/v1/identity/agents/sessions/{sessionId}/refresh`: `{ idempotencyKey, ttlSeconds? }` (60-86400). */
+function toRefreshSessionBody(options) {
+  const body = closed(options ?? null, 'agents.refreshSession options', IDENTITY_AGENT_SESSION_REFRESH_FIELDS);
+  const out = { idempotencyKey: text(body.idempotencyKey, 'idempotencyKey', { pattern: IDEMPOTENCY_KEY, required: true }) };
+  if (body.ttlSeconds !== undefined) out.ttlSeconds = integer(body.ttlSeconds, 'ttlSeconds', MIN_SESSION_TTL, MAX_SESSION_TTL);
+  return out;
+}
+
+/** Body of `POST /api/v1/identity/agents/sessions/{sessionId}/end`: `{ endReason? }` (`logout` by default, or `ended_by_merchant`). */
+function toEndSessionBody(options) {
+  const body = closed(options ?? {}, 'agents.endSession options', IDENTITY_AGENT_SESSION_END_FIELDS);
+  return given(body.endReason) ? { endReason: oneOf(body.endReason, 'endReason', IDENTITY_AGENT_SESSION_REQUESTED_END_REASONS) } : {};
 }
 
 /** A base64url member of a passkey assertion or key, at most `max` characters. */
@@ -289,10 +424,13 @@ function toConfirmation(value, field = 'confirmation') {
 
 /**
  * Body of `POST /api/v1/identity/agents/reservations/{reservationId}/commit`:
- * `{ amount?, argumentsDigest?, idempotencyKey, confirmation? }`. `amount`
- * and `argumentsDigest` must be the ones the reservation was made with;
- * `confirmation` is the passkey assertion of a challenge made for this
- * reservation.
+ * `{ amount?, argumentsDigest?, idempotencyKey, confirmation?, currency?,
+ * action?, recipientRef?, agentKeyId? }`. `amount` and `argumentsDigest` must
+ * be the ones the reservation was made with; `confirmation` is the passkey
+ * assertion of a challenge made for this reservation. `currency`, `action`,
+ * `recipientRef` (your recipient reference; hashed by the server, not stored)
+ * and `agentKeyId` (the signing key id of the agent call that runs the tool)
+ * are checked only when sent: each must match the hold.
  */
 function toCommitReservationBody(options) {
   const body = closed(options ?? null, 'agents.commitReservation options', IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS);
@@ -301,7 +439,41 @@ function toCommitReservationBody(options) {
   put(out, 'argumentsDigest', text(body.argumentsDigest, 'argumentsDigest', { pattern: ARGUMENTS_DIGEST }));
   out.idempotencyKey = text(body.idempotencyKey, 'idempotencyKey', { pattern: IDEMPOTENCY_KEY, required: true });
   if (body.confirmation !== undefined) out.confirmation = toConfirmation(body.confirmation);
+  put(out, 'currency', text(body.currency, 'currency', { pattern: CURRENCY }));
+  put(out, 'action', text(body.action, 'action', { pattern: ACTION_CODE }));
+  put(out, 'recipientRef', reference(body.recipientRef, 'recipientRef'));
+  put(out, 'agentKeyId', text(body.agentKeyId, 'agentKeyId', { pattern: AGENT_KEY_ID }));
   return out;
+}
+
+/**
+ * `recipientDisplay`: the recipient as you show it to the user, masked by
+ * you (`TR** **** **** **** **** **26`, `A*** Y****`). A string of 1-128
+ * characters (after trimming), no control characters and at most 6 digits:
+ * an unmasked account, card or phone number is refused. The error never
+ * contains the value.
+ */
+function toRecipientDisplay(value) {
+  if (typeof value !== 'string') throw fail('recipientDisplay must be a string.');
+  const display = value.trim();
+  if (display.length === 0 || value.length > IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_LENGTH) {
+    throw fail(`recipientDisplay must be 1 to ${IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_LENGTH} characters.`);
+  }
+  if (DISPLAY_CONTROL.test(display)) throw fail('recipientDisplay has an invalid format.');
+  if ((display.match(DISPLAY_DIGIT) || []).length > IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_DIGITS) {
+    throw fail(`recipientDisplay must be masked: at most ${IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_DIGITS} digits.`);
+  }
+  return value;
+}
+
+/**
+ * Body of `POST /api/v1/identity/agents/reservations/{reservationId}/confirmation-challenge`:
+ * `{ recipientDisplay? }`. Without options no body is sent.
+ */
+function toReservationChallengeBody(options) {
+  if (options === undefined || options === null) return undefined;
+  const body = closed(options, 'agents.createReservationConfirmationChallenge options', IDENTITY_AGENT_RESERVATION_CHALLENGE_FIELDS);
+  return body.recipientDisplay === undefined ? undefined : { recipientDisplay: toRecipientDisplay(body.recipientDisplay) };
 }
 
 /**
@@ -395,11 +567,11 @@ function toActionLimits(value, field) {
   return out;
 }
 
-/** `actions`: 1-50 `{ code, attributes?, limits?, requiresConfirmation? }`, each code once. */
+/** `actions`: 1-50 `{ code, attributes?, limits?, requiresConfirmation?, requireBodyBound? }`, each code once. */
 function toActions(value) {
   const seen = new Set();
   return toList(value, 'actions', MAX_ACTIONS, (entry, field) => {
-    const action = closed(entry, field, ['code', 'attributes', 'limits', 'requiresConfirmation']);
+    const action = closed(entry, field, IDENTITY_AGENT_MANDATE_ACTION_FIELDS);
     const code = text(action.code, `${field}.code`, { pattern: ACTION_CODE, required: true });
     if (seen.has(code)) throw fail(`${field}.code is listed twice.`);
     seen.add(code);
@@ -407,6 +579,7 @@ function toActions(value) {
     if (action.attributes !== undefined) out.attributes = toActionAttributes(action.attributes, `${field}.attributes`);
     if (action.limits !== undefined) out.limits = toActionLimits(action.limits, `${field}.limits`);
     if (action.requiresConfirmation !== undefined) out.requiresConfirmation = boolean(action.requiresConfirmation, `${field}.requiresConfirmation`);
+    if (action.requireBodyBound !== undefined) out.requireBodyBound = boolean(action.requireBodyBound, `${field}.requireBodyBound`);
     return out;
   }, 1);
 }
@@ -429,14 +602,17 @@ function toVelocity(value) {
 
 /**
  * Body of `POST /api/v1/identity/agent-mandates`:
- * `{ subject: { type: 'account', id }, agent: { issuerId, actorId? },
+ * `{ subject: { type: 'account', id }, agent: { issuerId },
  *    limits: { perTransactionMax, totalMax, currency, maxCount? },
  *    scope?: { productContexts?, recipientRefs? }, validFrom?, validUntil,
- *    actions?, tools?, audience?, velocity?, confirmationAbove?, confirmation? }`.
+ *    actions?, tools?, audience?, velocity?, confirmationAbove?, integrity?,
+ *    confirmation? }`.
  * `perTransactionMax` cannot exceed `totalMax` (compared exactly). A mandate
  * without `actions`, `tools`, `audience`, `velocity` and `confirmationAbove`
- * behaves as before. `confirmation` is the passkey assertion of a challenge
- * made with `agentMandates.createConfirmationChallenge` for the same body.
+ * behaves as before. `integrity: { requireBodyBound }` (a boolean, required
+ * inside `integrity`) asks for agent signatures that cover the request body.
+ * `confirmation` is the passkey assertion of a challenge made with
+ * `agentMandates.createConfirmationChallenge` for the same body.
  */
 function toCreateMandateBody(request) {
   const body = closed(request, 'agentMandates.create request', IDENTITY_AGENT_MANDATE_CREATE_FIELDS);
@@ -445,24 +621,16 @@ function toCreateMandateBody(request) {
   if (subject.type !== 'account') throw fail('subject.type must be account.');
   const subjectId = text(subject.id, 'subject.id', { pattern: REFERENCE, max: 256, required: true });
 
-  const agent = closed(body.agent ?? null, 'agent', ['issuerId', 'actorId']);
-  const outAgent = { issuerId: text(agent.issuerId, 'agent.issuerId', { pattern: AGENT_ID, required: true }) };
-  const actorId = text(agent.actorId, 'agent.actorId', { pattern: AGENT_ID });
-  if (actorId !== undefined) outAgent.actorId = actorId;
-
-  const limits = closed(body.limits ?? null, 'limits', ['perTransactionMax', 'totalMax', 'currency', 'maxCount']);
-  const perTransactionMax = minor(limits.perTransactionMax, 'limits.perTransactionMax');
-  const totalMax = minor(limits.totalMax, 'limits.totalMax');
-  if (BigInt(perTransactionMax) > BigInt(totalMax)) throw fail('limits.perTransactionMax cannot exceed limits.totalMax.');
-  const outLimits = { perTransactionMax, totalMax, currency: currency(limits.currency, 'limits.currency') };
-  if (limits.maxCount !== undefined) {
-    if (!Number.isInteger(limits.maxCount) || limits.maxCount < 1 || limits.maxCount > MAX_COUNT) {
-      throw fail(`limits.maxCount must be an integer from 1 to ${MAX_COUNT}.`);
-    }
-    outLimits.maxCount = limits.maxCount;
+  if (isObject(body.agent) && Object.prototype.hasOwnProperty.call(body.agent, 'actorId') && body.agent.actorId !== undefined) {
+    throw fail(AGENT_ACTOR_NOT_SUPPORTED);
   }
+  const agent = closed(body.agent ?? null, 'agent', ['issuerId']);
+  const outAgent = { issuerId: text(agent.issuerId, 'agent.issuerId', { pattern: AGENT_ID, required: true }) };
 
-  const out = { subject: { type: 'account', id: subjectId }, agent: outAgent, limits: outLimits };
+  const outLimits = toMandateLimits(body);
+
+  const out = { subject: { type: 'account', id: subjectId }, agent: outAgent };
+  if (outLimits !== undefined) out.limits = outLimits;
   if (body.scope !== undefined) {
     const scope = closed(body.scope, 'scope', ['productContexts', 'recipientRefs']);
     const outScope = {};
@@ -482,8 +650,92 @@ function toCreateMandateBody(request) {
   put(out, 'audience', text(body.audience, 'audience', { max: MAX_AUDIENCE }));
   put(out, 'velocity', toVelocity(body.velocity));
   if (body.confirmationAbove !== undefined) out.confirmationAbove = minor(body.confirmationAbove, 'confirmationAbove', { positive: false });
+  if (body.integrity !== undefined) {
+    const integrity = closed(body.integrity, 'integrity', IDENTITY_AGENT_MANDATE_INTEGRITY_FIELDS);
+    out.integrity = { requireBodyBound: boolean(integrity.requireBodyBound, 'integrity.requireBodyBound') };
+  }
+  if (body.delegation !== undefined) out.delegation = toDelegationSettings(body.delegation);
+  if (outLimits === undefined || outLimits.perTransactionMax === undefined) checkNoMoneyRules(out);
   if (body.confirmation !== undefined) out.confirmation = toConfirmation(body.confirmation);
   return out;
+}
+
+/**
+ * `limits` of a mandate. `perTransactionMax`, `totalMax` and `currency` go
+ * together (`perTransactionMax` ≤ `totalMax`, compared exactly). All three
+ * (or `limits` itself) may be left out only when `actions` lists catalog
+ * actions alone: a no-money mandate (the server checks that none of them
+ * carries an amount). Returns undefined when nothing is to be sent.
+ */
+function toMandateLimits(body) {
+  const limits = body.limits === undefined || body.limits === null ? {} : closed(body.limits, 'limits', IDENTITY_AGENT_MANDATE_LIMITS_FIELDS);
+  const out = {};
+  if (['perTransactionMax', 'totalMax', 'currency'].some((field) => limits[field] !== undefined)) {
+    out.perTransactionMax = minor(limits.perTransactionMax, 'limits.perTransactionMax');
+    out.totalMax = minor(limits.totalMax, 'limits.totalMax');
+    if (BigInt(out.perTransactionMax) > BigInt(out.totalMax)) throw fail('limits.perTransactionMax cannot exceed limits.totalMax.');
+    out.currency = currency(limits.currency, 'limits.currency');
+  } else if (!onlyCatalogActions(body.actions)) {
+    throw fail(NO_MONEY_LIMITS);
+  }
+  if (limits.maxCount !== undefined) {
+    if (!Number.isInteger(limits.maxCount) || limits.maxCount < 1 || limits.maxCount > MAX_COUNT) {
+      throw fail(`limits.maxCount must be an integer from 1 to ${MAX_COUNT}.`);
+    }
+    out.maxCount = limits.maxCount;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** True for a non-empty `actions` list whose every code is in the action catalog (no `custom:` code). */
+function onlyCatalogActions(actions) {
+  return Array.isArray(actions) && actions.length > 0
+    && actions.every((action) => isObject(action) && IDENTITY_AGENT_ACTIONS.includes(action.code));
+}
+
+/** A no-money mandate cannot carry `confirmationAbove` or `velocity[].maxAmount` (the server refuses them). */
+function checkNoMoneyRules(out) {
+  if (out.confirmationAbove !== undefined) throw fail('confirmationAbove needs the money limits (limits.perTransactionMax, totalMax, currency).');
+  const index = (out.velocity || []).findIndex((rule) => rule.maxAmount !== undefined);
+  if (index >= 0) throw fail(`velocity[${index}].maxAmount needs the money limits (limits.perTransactionMax, totalMax, currency).`);
+}
+
+/**
+ * `delegation`: `{ allowed, maxDepth? }`. `allowed: true` needs `maxDepth`
+ * (1-3, the deepest the chain may go; the root is depth 0); `allowed: false`
+ * takes no `maxDepth`.
+ */
+function toDelegationSettings(value) {
+  const delegation = closed(value, 'delegation', IDENTITY_AGENT_MANDATE_DELEGATION_FIELDS);
+  const allowed = boolean(delegation.allowed, 'delegation.allowed');
+  if (!allowed) {
+    if (delegation.maxDepth !== undefined) throw fail('delegation.maxDepth is only accepted with allowed: true.');
+    return { allowed: false };
+  }
+  if (delegation.maxDepth === undefined) throw fail('delegation.maxDepth is required with allowed: true.');
+  return {
+    allowed: true,
+    maxDepth: integer(delegation.maxDepth, 'delegation.maxDepth', IDENTITY_AGENT_DELEGATION_MIN_DEPTH, IDENTITY_AGENT_DELEGATION_MAX_DEPTH),
+  };
+}
+
+/**
+ * Body of `POST /api/v1/identity/agent-mandates/{mandateId}/delegations`: the
+ * create body of the delegated mandate, checked as `agentMandates.create`
+ * does (the same `limits` rule; `confirmation` is not accepted), plus
+ * `agentProof` (the delegating agent's HTTP message signature, required) and
+ * `idempotencyKey` (required). Constraints you leave out (count, lists, tools,
+ * actions, windows, confirmation threshold, body rule) are inherited from the
+ * parent by the server.
+ */
+function toDelegationBody(request) {
+  const body = closed(request ?? null, 'agentMandates.createDelegation request', IDENTITY_AGENT_DELEGATION_CREATE_FIELDS);
+  if (body.agentProof === undefined) throw fail('agentProof is required.');
+  const agentProof = toAgentProof(body.agentProof);
+  if (agentProof.httpSignature === undefined) throw fail('agentProof.httpSignature is required: the delegating agent signs the request.');
+  const idempotencyKey = text(body.idempotencyKey, 'idempotencyKey', { pattern: IDEMPOTENCY_KEY, required: true });
+  const { agentProof: _proof, idempotencyKey: _key, ...create } = body;
+  return { ...toCreateMandateBody(create), agentProof, idempotencyKey };
 }
 
 /**
@@ -500,20 +752,34 @@ function toMandateChallengeBody(request) {
   return toCreateMandateBody(request);
 }
 
-/** Filters of `agentMandates.list`: `limit` (1-100), `cursor`, `status`. */
+/**
+ * Filters of `agentMandates.list`: `limit` (1-100), `cursor`, `status`,
+ * `parentMandateId` (the direct delegated mandates of one mandate).
+ */
 function toMandateListQuery(filters) {
-  const query = closed(filters ?? {}, 'agentMandates.list filters', ['limit', 'cursor', 'status']);
+  const query = closed(filters ?? {}, 'agentMandates.list filters', ['limit', 'cursor', 'status', 'parentMandateId']);
   const out = {};
   if (query.limit !== undefined) out.limit = toPageLimit(query.limit);
   const cursor = text(query.cursor, 'cursor', { max: MAX_CURSOR });
   if (cursor !== undefined) out.cursor = cursor;
   if (given(query.status)) out.status = oneOf(query.status, 'status', IDENTITY_AGENT_MANDATE_STATUSES);
+  if (given(query.parentMandateId)) out.parentMandateId = toUuid(query.parentMandateId, 'parentMandateId');
   return out;
 }
 
 function toPageLimit(value) {
   if (!Number.isInteger(value) || value < 1 || value > MAX_PAGE) throw fail(`limit must be an integer from 1 to ${MAX_PAGE}.`);
   return value;
+}
+
+/** Filters of `agentMandates.listSessions`: `limit` (1-100), `cursor`, `status` (`active`, `ended`, `expired`). */
+function toSessionListQuery(filters) {
+  const query = closed(filters ?? {}, 'agentMandates.listSessions filters', ['limit', 'cursor', 'status']);
+  const out = {};
+  if (query.limit !== undefined) out.limit = toPageLimit(query.limit);
+  put(out, 'cursor', text(query.cursor, 'cursor', { max: MAX_CURSOR }));
+  if (given(query.status)) out.status = oneOf(query.status, 'status', IDENTITY_AGENT_SESSION_STATUSES);
+  return out;
 }
 
 /** Filters of `agentMandates.listReservations`: `limit` (1-100), `cursor`, `status` (`reserved`, `committed`, `released`, `expired`). */
@@ -528,12 +794,13 @@ function toReservationListQuery(filters) {
 
 /**
  * Filters of `agents.listVerifications`: `limit` (1-100), `cursor`,
- * `classification`, `mandateId`, `action`, `recommendation`, `createdFrom`,
- * `createdTo` (ISO 8601 or `Date`; `createdFrom` not after `createdTo`).
+ * `classification`, `mandateId`, `action`, `recommendation`, `sessionId`,
+ * `createdFrom`, `createdTo` (ISO 8601 or `Date`; `createdFrom` not after
+ * `createdTo`).
  */
 function toVerificationListQuery(filters) {
   const query = closed(filters ?? {}, 'agents.listVerifications filters', [
-    'limit', 'cursor', 'classification', 'mandateId', 'action', 'recommendation', 'createdFrom', 'createdTo',
+    'limit', 'cursor', 'classification', 'mandateId', 'action', 'recommendation', 'sessionId', 'createdFrom', 'createdTo',
   ]);
   const out = {};
   if (query.limit !== undefined) out.limit = toPageLimit(query.limit);
@@ -542,6 +809,7 @@ function toVerificationListQuery(filters) {
   if (given(query.mandateId)) out.mandateId = toMandateId(query.mandateId);
   put(out, 'action', text(query.action, 'action', { pattern: ACTION_CODE }));
   if (given(query.recommendation)) out.recommendation = oneOf(query.recommendation, 'recommendation', IDENTITY_AGENT_RECOMMENDATION_DECISIONS);
+  if (given(query.sessionId)) out.sessionId = toSessionId(query.sessionId);
   put(out, 'createdFrom', toInstant(query.createdFrom, 'createdFrom', false));
   put(out, 'createdTo', toInstant(query.createdTo, 'createdTo', false));
   if (out.createdFrom !== undefined && out.createdTo !== undefined && Date.parse(out.createdFrom) > Date.parse(out.createdTo)) {
@@ -620,6 +888,22 @@ function toConfirmationKeyQuery(request) {
   return out;
 }
 
+/**
+ * Body of `POST /api/v1/identity/agent-mandates/search`: `subjectRef`
+ * (required, your customer id), `status?`, `issuerId?`, `limit?` (1-100),
+ * `cursor?`. The customer id travels in the body, never in the URL; the error
+ * never contains it.
+ */
+function toMandateSearchBody(request) {
+  const body = closed(request ?? null, 'agentMandates.search request', IDENTITY_AGENT_MANDATE_SEARCH_FIELDS);
+  const out = { subjectRef: reference(body.subjectRef, 'subjectRef', true) };
+  if (given(body.status)) out.status = oneOf(body.status, 'status', IDENTITY_AGENT_MANDATE_STATUSES);
+  put(out, 'issuerId', text(body.issuerId, 'issuerId', { pattern: AGENT_ID }));
+  if (body.limit !== undefined) out.limit = toPageLimit(body.limit);
+  put(out, 'cursor', text(body.cursor, 'cursor', { max: MAX_CURSOR }));
+  return out;
+}
+
 /** Body of `agentMandates.revoke`: `{ reason? }` (at most 256 characters). */
 function toRevokeBody(options) {
   const body = closed(options ?? {}, 'agentMandates.revoke options', ['reason']);
@@ -627,11 +911,111 @@ function toRevokeBody(options) {
   return reason === undefined ? {} : { reason };
 }
 
+/**
+ * Body of `POST /api/v1/identity/agent-mandates/revoke-all`: exactly one of
+ * `subjectRef` (your customer id; hashed by the server, never stored) or
+ * `issuerId` (an agent publisher), plus `reason?` (at most 256 characters).
+ * The error never contains the customer id.
+ */
+function toRevokeAllBody(request) {
+  const body = closed(request ?? null, 'agentMandates.revokeAll request', IDENTITY_AGENT_REVOKE_ALL_FIELDS);
+  const subjectRef = reference(body.subjectRef, 'subjectRef');
+  const issuerId = text(body.issuerId, 'issuerId', { pattern: AGENT_ID });
+  if ((subjectRef === undefined) === (issuerId === undefined)) throw fail('Exactly one of subjectRef or issuerId is required.');
+  const out = subjectRef !== undefined ? { subjectRef } : { issuerId };
+  put(out, 'reason', text(body.reason, 'reason', { max: MAX_REASON }));
+  return out;
+}
+
+/**
+ * Body of `PUT /api/v1/identity/agents/policy/emergency-stop`: `{ suspended,
+ * reason? }`. `reason` (at most 256 characters) is required when turning the
+ * stop on.
+ */
+function toEmergencyStopBody(request) {
+  const body = closed(request ?? null, 'agents.setEmergencyStop request', IDENTITY_AGENT_EMERGENCY_STOP_FIELDS);
+  const out = { suspended: boolean(body.suspended, 'suspended') };
+  const reason = text(body.reason, 'reason', { max: MAX_REASON, required: out.suspended });
+  if (reason !== undefined && reason.trim() !== '') out.reason = reason;
+  else if (out.suspended) throw fail('reason is required.');
+  return out;
+}
+
+/** An agent publisher id (`agent.issuerId` of a mandate): 1-128 of `A-Z a-z 0-9 . _ : / @ -`. */
+function toIssuerId(value) {
+  const issuerId = typeof value === 'string' ? value.trim() : value;
+  return text(issuerId, 'issuerId', { pattern: AGENT_ID, required: true });
+}
+
+/** Query of `agents.getIssuerHistory`: `{ keyId? }` (a signing key id of the publisher, same format as `issuerId`). */
+function toIssuerHistoryQuery(options) {
+  const query = closed(options ?? {}, 'agents.getIssuerHistory options', ['keyId']);
+  const keyId = text(query.keyId, 'keyId', { pattern: AGENT_ID });
+  return keyId === undefined ? {} : { keyId };
+}
+
+/**
+ * An agent endpoint domain, checked as the server does: a host name with an
+ * optional port (`mcp.shop.example`, `api.shop.example:8443`); no scheme,
+ * path, query, user info, whitespace, wildcard or IP address; at least two
+ * labels of 1-63 `a-z 0-9 -` (not starting or ending with `-`), at most 253
+ * characters, the last label not all digits; port 1-65535 without a leading
+ * zero. Upper case and a trailing dot are accepted (the server lower-cases
+ * them and drops `:443`). Returns the value as given.
+ */
+function toEndpointDomain(raw) {
+  if (typeof raw !== 'string' || raw.trim().length === 0) throw fail('domain is required.');
+  if (raw.length > MAX_DOMAIN_INPUT) throw fail(`domain is longer than ${MAX_DOMAIN_INPUT} characters.`);
+  let value = raw.trim().toLowerCase();
+  if (value.includes('://')) throw fail('domain must not have a scheme (https://).');
+  if (/\s/.test(value)) throw fail('domain must not contain whitespace.');
+  if (value.includes('*')) throw fail('domain must not be a wildcard.');
+  if (value.includes('@')) throw fail('domain must not contain user info.');
+  if (/[/?#]/.test(value)) throw fail('domain must not have a path, query or fragment.');
+  if (value.startsWith('[')) throw fail('domain must be a host name, not an IP address.');
+  const colon = value.lastIndexOf(':');
+  if (colon !== -1) {
+    const port = value.slice(colon + 1);
+    value = value.slice(0, colon);
+    if (!/^[0-9]{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535 || port.startsWith('0')) {
+      throw fail('domain has an invalid port.');
+    }
+    if (value.includes(':')) throw fail('domain must be a host name, not an IP address.');
+  }
+  if (value.endsWith('.')) value = value.slice(0, -1);
+  if (net.isIP(value) !== 0) throw fail('domain must be a host name, not an IP address.');
+  const labels = value.split('.');
+  if (value.length === 0 || value.length > MAX_DOMAIN_HOST || labels.length < 2
+    || labels.some((label) => !DOMAIN_LABEL.test(label)) || /^[0-9]+$/.test(labels[labels.length - 1])) {
+    throw fail('domain has an invalid host name.');
+  }
+  return raw;
+}
+
+/** Body of `POST /api/v1/identity/agents/endpoint-domains`: `{ domain }`. */
+function toEndpointDomainBody(request) {
+  const body = closed(request ?? null, 'agents.addEndpointDomain request', IDENTITY_AGENT_ENDPOINT_DOMAIN_FIELDS);
+  return { domain: toEndpointDomain(body.domain) };
+}
+
+/** An endpoint domain id: the `id` of a listed or added domain. */
+function toEndpointDomainId(value) {
+  return toUuid(value, 'domainId');
+}
+
+/** A publisher directory entry id (`directoryId`): 1-64 of `a-z 0-9 . _ -`, starting with a letter or digit. */
+function toDirectoryId(value) {
+  const directoryId = typeof value === 'string' ? value.trim() : value;
+  return text(directoryId, 'directoryId', { pattern: DIRECTORY_ID, required: true });
+}
+
 module.exports = {
   toVerifyBody,
   toCommitReservationBody,
   toConfirmReservationBody,
   toReleaseReservationBody,
+  toReservationChallengeBody,
+  toRecipientDisplay,
   toReservationId,
   toCreateMandateBody,
   toMandateChallengeBody,
@@ -645,4 +1029,22 @@ module.exports = {
   toConfirmationKeyId,
   toVerificationListQuery,
   toVerificationId,
+  toSessionToken,
+  toSessionId,
+  toOpenSessionBody,
+  toIntrospectSessionBody,
+  toRefreshSessionBody,
+  toEndSessionBody,
+  toSessionListQuery,
+  toVerifyInclude,
+  toDelegationBody,
+  toRevokeAllBody,
+  toMandateSearchBody,
+  toEmergencyStopBody,
+  toIssuerId,
+  toIssuerHistoryQuery,
+  toEndpointDomain,
+  toEndpointDomainBody,
+  toEndpointDomainId,
+  toDirectoryId,
 };

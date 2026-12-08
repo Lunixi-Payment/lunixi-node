@@ -69,6 +69,8 @@ Dosya JSON'dur. Fonksiyon kullanmak isterseniz (`policy` ya da bir değer kayna�
 | `failOpenFor` | `[]` (varsayılan) ya da `["data_read"]`: doğrulamaya ulaşılamadığında yalnız veri okuma araçları çalışır. |
 | `reserveTtlSeconds` | Ayrılan tutarın ömrü, 10–900 sn (verilmezse sunucu varsayılanı 300 sn). `timeouts.toolCallMs` + `timeouts.verifyMs` süresini kapsamalıdır. |
 | `filterToolsList` | Varsayılan `true`. |
+| `session` | Agent oturumu: `{ "header": "lunixi-agent-session", "required": true }`. Belirteç bu başlıktan okunur ve doğrulama çağrısına `sessionToken` olarak eklenir. `required` varsayılanı `false`'tur. Ayrıntı aşağıda. |
+| `requireBodyBound` | `true`: agent imzası istek gövdesini kapsamayan (yanıtta `bodyBound: true` olmayan) her araç çağrısı `body_not_bound` ile reddedilir. `"auto"`: aynı kural yalnız `strict` politikasında para hareketi ve taahhüt araçlarına uygulanır. Verilmezse eskisi gibi. Kapı gövde özetini her zaman gönderir; yanıt `bodyBound: true` ise asıl sunucuya giden argümanların imzalanan gövdedeki argümanlarla aynı olduğu da denetlenir (log satırında `argumentsBodyCheck`). |
 | `forwardRequestHeaders`, `forwardResponseHeaders` | Ayrıca aktarılacak başlık adları. Varsayılan olarak yalnız MCP başlıkları aktarılır; agent'ın `Authorization` başlığı, çerezleri ve imza başlıkları asıl sunucuya gitmez. |
 | `timeouts` | Agent tarafı: `headersMs` (15 sn), `requestMs` (30 sn), `keepAliveMs` (5 sn). Asıl sunucu: `upstreamHeadersMs` (30 sn), `toolCallMs` (120 sn). `verifyMs` (15 sn), `shutdownMs` (10 sn). |
 | `limits` | `maxBodyBytes` (1 MiB; aşan istek HTTP 413), `maxHeaderBytes` (16 KiB), `maxResultBytes` (8 MiB; kapının okuması gereken araç sonucu ya da tek bir SSE olayı). |
@@ -85,7 +87,20 @@ Bu değerler **doğrulamaya girdi**dir, doğrulanmış bilgi değildir. Açıkç
 
 Agent'ın isteği `Content-Digest` başlığı taşıyorsa kapı bu başlığı ve aldığı gövdeden kendisinin hesapladığı özeti (`bodyDigest`) de gönderir; gövdenin kendisi gönderilmez. Agent'ın imzası `content-digest` bileşenini kapsıyorsa araç argümanları da imzaya bağlanmış olur (doğrulama yanıtında `bodyBound`). Koruma sunucudaki yetki belgesi denetimindedir: yetki belgesi doğrulanan agent'a ve müşteriye göre denetlenir; başka bir agent'ın ya da başka bir müşterinin belgesi geçerli sayılmaz.
 
+## Agent oturumu
+
+Agent sitenize yetki belgesiyle giriş yaptıysa (sunucunuzda `identity.agents.openSession`), aldığı oturum belirtecini (`ags_…`) her araç çağrısında `session.header` başlığıyla (varsayılan `lunixi-agent-session`) gönderir. Kapı belirteci aracın doğrulama çağrısına ekler; ayrı bir sorgulama yapmaz.
+
+- `required: true` iken başlıksız çağrı doğrulanmadan `session_missing` ile reddedilir.
+- Oturum etkin değilse (`ended`, `expired`, `not_found`) ya da biçimi bozuksa çağrı `session_not_active` ile, oturumu çağrıyı imzalayan agent açmadıysa `session_binding_mismatch` ile reddedilir. Bu durumlarda yetki belgesinden tutar ayrılmaz ve çağrı asıl sunucuya gitmez.
+- Belirteç bir sırdır: kapının log satırlarına yazılmaz (yalnız `session: { presented, status, binding }`), asıl sunucuya hiçbir zaman aktarılmaz. Başlık adı `forwardRequestHeaders` listesine yazılamaz, MCP ya da taşıma başlığı olamaz.
+- Belirteç verildiğinde `failOpenFor` uygulanmaz.
+
+`--check` çıktısındaki `Agent session` satırı kullanılan başlığı ve zorunlu olup olmadığını gösterir.
+
 ## Araç çağrısının sonucu
+
+Acil durdurma açıksa (`agent_operations_suspended`), yetki belgesinin (ya da atasının) yayıncısı hesabınızda pasifse (`issuer_inactive`) ya da alt belgenin bir atası artık etkin değilse (`parent_not_active`) araç çağrısı politika çalışmadan bu neden koduyla reddedilir ve asıl sunucuya gitmez; `failOpenFor` bu durumda uygulanmaz.
 
 | Asıl sunucunun yanıtı | Ayrılan tutar | Agent'a giden |
 |---|---|---|

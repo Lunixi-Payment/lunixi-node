@@ -38,6 +38,8 @@ const {
   investmentOrderToolTemplate,
   accountReadToolTemplate,
   argumentsDigest,
+  confirmationContextDigest,
+  deriveConfirmationChallenge,
   streamableHttpProofExtractor,
   stdioProofExtractor,
   ConfigurationError,
@@ -774,4 +776,381 @@ test('the gate sends contentDigest and bodyDigest to agents.verify', async () =>
   const signature = identity.calls.verify[0].agentProof.httpSignature;
   assert.equal(signature.contentDigest, digest);
   assert.equal(signature.bodyDigest, digest);
+});
+
+// ── Agent sessions (`session` option) ──────────────────────────────────────
+
+const SESSION_TOKEN = `ags_${'S'.repeat(43)}`;
+
+// No argument: the valid test token. An explicit `undefined` means "no token"
+// (a default parameter would silently turn it back into the valid token).
+function sessionContext(...given) {
+  const token = given.length === 0 ? SESSION_TOKEN : given[0];
+  const context = httpContext();
+  return token === undefined ? context : { ...context, sessionToken: token };
+}
+
+const sessionOption = (extra = {}) => ({ token: (callContext) => callContext.sessionToken, ...extra });
+
+test('session: the token rides in the same verify call; an active, matched session reaches the policy', async () => {
+  const identity = stubIdentity({ verify: () => ({ ...answer(), session: { status: 'active', binding: 'matched' } }) });
+  const events = [];
+  const seen = [];
+  const tool = guardAgentTool(async () => 'ok', options(identity, {
+    session: sessionOption({ required: true }),
+    policy: (ctx) => { seen.push(ctx.session); return strictAgentPolicy(ctx); },
+    onAudit: (event) => events.push(event),
+  }));
+  assert.equal(await tool(ARGS, sessionContext()), 'ok');
+  assert.equal(identity.calls.verify.length, 1, 'no separate introspection call');
+  assert.equal(identity.calls.verify[0].sessionToken, SESSION_TOKEN);
+  assert.equal(identity.calls.verify[0].reserve, true);
+  assert.deepEqual({ ...seen[0] }, { status: 'active', binding: 'matched' });
+  assert.deepEqual({ ...events[0].session }, { presented: true, status: 'active', binding: 'matched' });
+  assert.equal(identity.calls.commit.length, 1);
+  assert.ok(!JSON.stringify(events).includes(SESSION_TOKEN), 'audit events never carry the token');
+});
+
+test('session: required and missing is refused before verifying (session_missing)', async () => {
+  const identity = stubIdentity();
+  let ran = false;
+  const tool = guardAgentTool(async () => { ran = true; }, options(identity, { session: sessionOption({ required: true }) }));
+  for (const token of [undefined, null, '']) {
+    await assert.rejects(tool(ARGS, sessionContext(token)), (error) => error instanceof AgentGuardRejectedError
+      && error.outcome === 'deny' && error.reason === AgentGuardReasonCode.SESSION_MISSING);
+  }
+  assert.equal(identity.calls.verify.length, 0);
+  assert.equal(ran, false);
+
+  // Not required: a call without a token is verified as before, without sessionToken.
+  const optional = stubIdentity();
+  assert.equal(await guardAgentTool(async () => 'ok', options(optional, { session: sessionOption() }))(ARGS, sessionContext(undefined)), 'ok');
+  assert.equal('sessionToken' in optional.calls.verify[0], false);
+});
+
+test('session: not active or bound to another agent refuses the call before the policy; nothing is held', async () => {
+  const cases = [
+    [{ status: 'ended', binding: 'matched' }, 'session_not_active'],
+    [{ status: 'expired', binding: 'matched' }, 'session_not_active'],
+    [{ status: 'not_found' }, 'session_not_active'],
+    [undefined, 'session_not_active'],
+    [{ status: 'active', binding: 'key_mismatch' }, 'session_binding_mismatch'],
+    [{ status: 'active', binding: 'issuer_mismatch' }, 'session_binding_mismatch'],
+    [{ status: 'active', binding: 'proof_missing' }, 'session_binding_mismatch'],
+  ];
+  for (const [session, reason] of cases) {
+    const identity = stubIdentity({
+      verify: () => ({
+        ...answer({ reservation: { requested: true, performed: false, skippedReason: reason } }),
+        ...(session ? { session } : {}),
+      }),
+    });
+    let policyRan = false;
+    const tool = guardAgentTool(async () => 'ran', options(identity, {
+      session: sessionOption(), policy: () => { policyRan = true; return AgentGuardDecision.allow(); },
+    }));
+    await assert.rejects(tool(ARGS, sessionContext()), (error) => error.outcome === 'deny' && error.reason === reason, JSON.stringify(session));
+    assert.equal(policyRan, false);
+    assert.equal(identity.calls.release.length, 0);
+  }
+
+  // A matched session of another mandate: the server skipped the hold with session_binding_mismatch.
+  const otherMandate = stubIdentity({
+    verify: () => ({
+      ...answer({ reservation: { requested: true, performed: false, skippedReason: 'session_binding_mismatch' } }),
+      session: { status: 'active', binding: 'matched' },
+    }),
+  });
+  await assert.rejects(guardAgentTool(async () => 'ran', options(otherMandate, { session: sessionOption() }))(ARGS, sessionContext()),
+    (error) => error.reason === 'session_binding_mismatch');
+});
+
+test('session: a malformed token is never sent and refuses the call; errors and audit carry no token', async () => {
+  const identity = stubIdentity();
+  const events = [];
+  const tool = guardAgentTool(async () => 'ran', options(identity, { session: sessionOption(), onAudit: (event) => events.push(event) }));
+  const bad = 'ags_short-secret-value';
+  await assert.rejects(tool(ARGS, sessionContext(bad)), (error) => error.reason === 'session_not_active'
+    && !error.message.includes(bad) && !JSON.stringify(error.evidence).includes(bad));
+  await assert.rejects(tool(ARGS, sessionContext(['a', 'b'])), (error) => error.reason === 'session_not_active');
+  assert.equal(identity.calls.verify.length, 0);
+  assert.ok(!JSON.stringify(events).includes(bad));
+});
+
+test('session: no fail-open while a session is in play; without the option the gate is unchanged', async () => {
+  const unavailable = () => { throw new ServiceUnavailableError('unavailable', { statusCode: 503 }); };
+  const read = accountReadToolTemplate({ toolName: 'read_transactions', accountRef: 'account', lookbackDays: 'days' });
+  const readOptions = (identity, extra) => options(identity, {
+    mapping: read, requestId: () => 'r-session', failOpenFor: ['data_read'], ...extra,
+  });
+  await assert.rejects(guardAgentTool(async () => 'rows', readOptions(stubIdentity({ verify: unavailable }), { session: sessionOption() }))(
+    { account: 'acc-1', days: 30 }, sessionContext()), (error) => error.reason === 'verify_unavailable');
+  assert.equal(await guardAgentTool(async () => 'rows', readOptions(stubIdentity({ verify: unavailable }), {}))(
+    { account: 'acc-1', days: 30 }, sessionContext()), 'rows');
+
+  const identity = stubIdentity();
+  const gate = createAgentGate(options(identity));
+  const handle = await gate.begin(ARGS, sessionContext());
+  assert.equal('session' in handle, false);
+  assert.equal('sessionToken' in identity.calls.verify[0], false);
+
+  assert.throws(() => createAgentGate(options(identity, { session: {} })), /session.token must be a function/);
+  assert.throws(() => createAgentGate(options(identity, { session: { token: () => null, required: 'yes' } })), /session.required must be a boolean/);
+  assert.throws(() => createAgentGate(options(identity, { session: { token: () => null, header: 'x' } })), /session does not accept header/);
+});
+
+// ── Signed body: strict body rule, requireBodyBound, arguments = signed arguments ──
+
+const BOUND = (bodyBound, extra = {}) => () => ({ ...answer(extra), bodyBound });
+
+test('strict body rule: a verified agent whose signature does not cover the body may not move money (as the server table)', () => {
+  const ctxOf = (verification, kind = 'money_movement') => ({
+    verification,
+    call: { ...readAgentToolCallSync(), kind },
+    reservation: { requested: true, held: true, reservationId: RESERVATION_ID },
+  });
+  const unbound = { ...answer(), bodyBound: false };
+  assert.deepEqual(strictAgentPolicy(ctxOf(unbound)).reasonCodes, ['body_not_bound']);
+  assert.equal(strictAgentPolicy(ctxOf(unbound)).outcome, 'deny');
+  assert.equal(strictAgentPolicy(ctxOf(unbound, 'commitment')).outcome, 'deny');
+  assert.equal(strictAgentPolicy(ctxOf(unbound, 'setting_change')).outcome, 'allow', 'only money movement and commitment');
+  assert.equal(strictAgentPolicy(ctxOf({ ...answer() })).outcome, 'allow', 'no bodyBound in the answer (older gateway): no rule');
+  assert.equal(strictAgentPolicy(ctxOf({ ...answer(), bodyBound: true })).outcome, 'allow');
+  const refused = { ...answer({ mandate: { status: 'mismatch', reason: 'body_not_bound' } }), bodyBound: false };
+  assert.deepEqual([...strictAgentPolicy(ctxOf(refused)).reasonCodes], ['body_not_bound', 'mandate_mismatch'], 'body reason first, once');
+  const notVerified = { ...answer({ classification: 'verification_failed' }), bodyBound: false };
+  assert.deepEqual([...strictAgentPolicy(ctxOf(notVerified)).reasonCodes], ['agent_verification_failed'], 'only for a verified agent');
+  assert.equal(balancedAgentPolicy(ctxOf(unbound)).outcome, 'allow', 'balanced has no body rule');
+  const observed = observeAgentPolicy(ctxOf(unbound));
+  assert.equal(observed.outcome, 'allow');
+  assert.deepEqual(observed.observed, { outcome: 'deny', reasonCodes: ['body_not_bound'] });
+  const catalogMoney = { ...unbound, action: { code: 'transfer.fast', custom: false, nature: 'money_movement' } };
+  assert.equal(strictAgentPolicy(ctxOf(catalogMoney, 'data_read')).outcome, 'deny', 'the more cautious catalog nature counts');
+});
+
+function readAgentToolCallSync() {
+  return {
+    toolName: 'send_fast_transfer', action: 'transfer.fast', kind: 'money_movement', productContext: null, amount: '12550', currency: 'TRY',
+    recipientRef: RECIPIENT, accountRef: 'acc-test-1', instrumentRef: null, institutionRef: null, lookbackDays: null, subjectRef: SUBJECT,
+    mandateId: MANDATE_ID,
+  };
+}
+
+test('requireBodyBound: absent changes nothing; true refuses an unbound call before the policy and releases the hold', async () => {
+  const plain = stubIdentity({ verify: BOUND(undefined) });
+  const handle = await createAgentGate(options(plain, { policy: 'balanced' })).begin(ARGS, httpContext());
+  assert.equal(handle.outcome, 'allow');
+  assert.equal(handle.argumentsBodyCheck, 'not_available');
+
+  for (const bodyBound of [false, undefined]) {
+    const identity = stubIdentity({ verify: BOUND(bodyBound) });
+    let policyRan = false;
+    let ran = false;
+    const tool = guardAgentTool(async () => { ran = true; }, options(identity, {
+      requireBodyBound: true, policy: (ctx) => { policyRan = true; return balancedAgentPolicy(ctx); },
+    }));
+    await assert.rejects(tool(ARGS, httpContext()), (error) => error.outcome === 'deny' && error.reason === 'body_not_bound');
+    assert.equal(policyRan, false);
+    assert.equal(ran, false);
+    assert.equal(identity.calls.release.length, 1, 'the hold is released');
+  }
+  const bound = stubIdentity({ verify: BOUND(true) });
+  assert.equal(await guardAgentTool(async () => 'ok', options(bound, { requireBodyBound: true }))(ARGS, httpContext()), 'ok');
+  assert.throws(() => createAgentGate(options(bound, { requireBodyBound: 'yes' })), /requireBodyBound must be true, false or 'auto'/);
+});
+
+test("requireBodyBound 'auto': strict preset and money movement / commitment only", async () => {
+  const refusedUnder = async (policy, mapping = TRANSFER) => {
+    const identity = stubIdentity({ verify: BOUND(undefined) });
+    const handle = await createAgentGate(options(identity, { requireBodyBound: 'auto', policy, mapping })).begin(ARGS, httpContext());
+    return handle.reasonCodes.includes('body_not_bound');
+  };
+  assert.equal(await refusedUnder('strict'), true);
+  assert.equal(await refusedUnder('balanced'), false);
+  assert.equal(await refusedUnder((ctx) => strictAgentPolicy(ctx)), false, 'a custom policy is not the strict preset');
+  const setting = cardSettingToolTemplate({ toolName: 'card_limits', instrumentRef: 'card', mandateId: (args, callContext) => callContext.mandateId });
+  const identity = stubIdentity({ verify: BOUND(undefined) });
+  const handle = await createAgentGate(options(identity, { requireBodyBound: 'auto', mapping: setting, requestId: () => 'r-card' }))
+    .begin({ card: 'card-test-1' }, httpContext());
+  assert.equal(handle.reasonCodes.includes('body_not_bound'), false, 'a setting change is not covered by auto');
+});
+
+function signedBody(args) {
+  return JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'send_fast_transfer', arguments: args } });
+}
+
+function bodyContext(body) {
+  const digest = `sha-256=:${require('node:crypto').createHash('sha256').update(body).digest('base64')}:`;
+  return { ...httpContext({ ...SIGNED_HEADERS, 'content-digest': digest }), rawBody: body };
+}
+
+const withRawBody = { extractProof: streamableHttpProofExtractor({ rawBody: (callContext) => callContext.rawBody }) };
+
+test('arguments = signed arguments: matched runs the tool; a difference refuses it before the policy; never logged', async () => {
+  const events = [];
+  const identity = stubIdentity({ verify: BOUND(true) });
+  const gate = createAgentGate(options(identity, { ...withRawBody, onAudit: (event) => events.push(event) }));
+  const matched = await gate.begin(ARGS, bodyContext(signedBody({ ...ARGS })));
+  assert.equal(matched.outcome, 'allow');
+  assert.equal(matched.argumentsBodyCheck, 'matched');
+  assert.equal(events[0].argumentsBodyCheck, 'matched');
+
+  const tampered = stubIdentity({ verify: BOUND(true) });
+  let ran = false;
+  const tool = guardAgentTool(async () => { ran = true; }, options(tampered, { ...withRawBody, onAudit: (event) => events.push(event) }));
+  await assert.rejects(tool({ ...ARGS, toIban: 'TR000000000000000000000002' }, bodyContext(signedBody(ARGS))),
+    (error) => error.outcome === 'deny' && error.reason === 'arguments_body_mismatch');
+  assert.equal(ran, false);
+  assert.equal(tampered.calls.release.length, 1);
+  assert.ok(!JSON.stringify(events).includes(RECIPIENT), 'neither the body nor the arguments are in the audit events');
+
+  const notJson = stubIdentity({ verify: BOUND(true) });
+  const handle = await createAgentGate(options(notJson, withRawBody)).begin(ARGS, bodyContext('not json'));
+  assert.equal(handle.argumentsBodyCheck, 'mismatch');
+
+  const unbound = stubIdentity({ verify: BOUND(false) });
+  const skipped = await createAgentGate(options(unbound, { ...withRawBody, policy: 'balanced' })).begin({ ...ARGS, amount: '1.00' }, bodyContext(signedBody(ARGS)));
+  assert.equal(skipped.argumentsBodyCheck, 'not_available', 'a body that is not bound to the signature is not compared');
+  assert.equal(skipped.outcome, 'allow');
+});
+
+// ── Confirmation statement (`confirmationChallenge` option) ────────────────
+
+const SERVER_NONCE = Buffer.alloc(32, 7).toString('base64url');
+
+function derivedChallenge(overrides = {}) {
+  const context = {
+    typ: 'agent_confirmation_context', v: 1, mandateId: MANDATE_ID, reservationId: RESERVATION_ID, action: 'transfer.fast', amount: '12550',
+    currency: 'TRY', recipientHash: `v2:${'c'.repeat(64)}`, argumentsDigest: argumentsDigest(ARGS), agentIssuerId: 'agent.example',
+    agentKeyId: 'kid-test', expiresAt: '2026-12-08T10:05:00.000Z', ...overrides,
+  };
+  const contextDigest = confirmationContextDigest(context);
+  return {
+    challengeId: CHALLENGE_ID, challenge: deriveConfirmationChallenge(SERVER_NONCE, contextDigest), purpose: 'reservation_commit',
+    expiresAt: '2026-12-08T10:04:00.000Z', serverNonce: SERVER_NONCE, contextDigest, context,
+    statement: { action: 'transfer.fast', amount: '12550', currency: 'TRY', recipient: 'TR** **** **01', agentPublisher: 'agent.example' },
+  };
+}
+
+function challengeIdentity(challenge) {
+  const confirmAnswer = () => answer({ mandate: { status: 'valid', userConfirmed: false, confirmationRequired: true } });
+  const identity = stubIdentity({ verify: confirmAnswer });
+  identity.calls.challenge = [];
+  identity.agents.createReservationConfirmationChallenge = async (id, challengeOptions) => {
+    identity.calls.challenge.push({ id, options: challengeOptions });
+    return challenge();
+  };
+  return identity;
+}
+
+test('confirmationChallenge: the gate fetches and checks the challenge; the hook gets the statement before the passkey prompt', async () => {
+  const identity = challengeIdentity(() => derivedChallenge());
+  const seen = [];
+  const tool = guardAgentTool(async () => 'sent', options(identity, {
+    confirmationChallenge: { recipientDisplay: () => 'TR** **** **01' },
+    onConfirmationRequired: (ctx) => { seen.push({ statement: ctx.statement, challenge: ctx.challenge.challenge }); return ASSERTION; },
+  }));
+  assert.equal(await tool(ARGS, httpContext()), 'sent');
+  assert.deepEqual(identity.calls.challenge, [{ id: RESERVATION_ID, options: { recipientDisplay: 'TR** **** **01' } }]);
+  assert.equal(seen[0].statement.recipient, 'TR** **** **01');
+  assert.equal(seen[0].challenge, derivedChallenge().challenge);
+
+  const without = challengeIdentity(() => derivedChallenge());
+  const hookCtx = [];
+  await guardAgentTool(async () => 'sent', options(without, { onConfirmationRequired: (ctx) => { hookCtx.push(ctx); return ASSERTION; } }))(ARGS, httpContext());
+  assert.equal(without.calls.challenge.length, 0, 'without the option the hook fetches the challenge itself');
+  assert.equal('statement' in hookCtx[0], false);
+});
+
+test('confirmationChallenge: a challenge of another context or one that is not derived refuses; a fetch failure is unsettled', async () => {
+  for (const [challenge, reason] of [
+    [() => derivedChallenge({ amount: '99999' }), 'confirmation_challenge_mismatch'],
+    [() => ({ ...derivedChallenge(), challenge: deriveConfirmationChallenge(SERVER_NONCE, 'a'.repeat(64)) }), 'confirmation_challenge_mismatch'],
+    [() => { throw new ServiceUnavailableError('unavailable', { statusCode: 503 }); }, 'confirmation_unsettled'],
+  ]) {
+    const identity = challengeIdentity(challenge);
+    let hookCalled = false;
+    const tool = guardAgentTool(async () => 'sent', options(identity, {
+      confirmationChallenge: true, onConfirmationRequired: () => { hookCalled = true; return ASSERTION; },
+    }));
+    await assert.rejects(tool(ARGS, httpContext()), (error) => error.reason === reason);
+    assert.equal(hookCalled, false);
+    assert.equal(identity.calls.confirm.length, 0);
+    assert.equal(identity.calls.release.length, 1);
+  }
+  const unmasked = challengeIdentity(() => derivedChallenge());
+  await assert.rejects(guardAgentTool(async () => 'sent', options(unmasked, {
+    confirmationChallenge: { recipientDisplay: () => 'TR12 3456 7890 1234' }, onConfirmationRequired: () => ASSERTION,
+  }))(ARGS, httpContext()), (error) => error instanceof ConfigurationError && /must be masked/.test(error.message) && !error.message.includes('3456'));
+  assert.equal(unmasked.calls.release.length, 1);
+  assert.throws(() => createAgentGate(options(unmasked, { confirmationChallenge: { display: () => 'x' } })), /confirmationChallenge does not accept display/);
+});
+
+// ── The handler's guard context: the ids of the call ───────────────────────
+
+test('guard context: the handler receives the hold, verification and mandate ids of its call; session state only with the option', async () => {
+  const identity = stubIdentity();
+  const seen = [];
+  const events = [];
+  const tool = guardAgentTool(async (args, callContext, guard) => { seen.push(guard); return { started: true }; },
+    options(identity, { onAudit: (event) => events.push(event) }));
+  assert.deepEqual(await tool(ARGS, httpContext()), { started: true }, 'the return value is not wrapped');
+  const guard = seen[0];
+  assert.equal(Object.isFrozen(guard), true);
+  assert.equal(guard.reservationId, RESERVATION_ID);
+  assert.equal(guard.verificationId, 'agv_test');
+  assert.equal(guard.mandateId, MANDATE_ID);
+  assert.equal(guard.session, null, 'no session option: null');
+  // The ids are the ones the committed audit event names, and the hold the guard committed.
+  const committed = events.find((event) => event.event === 'committed');
+  assert.equal(committed.reservationId, guard.reservationId);
+  assert.equal(committed.verificationId, guard.verificationId);
+  assert.equal(committed.callKey, guard.idempotencyKey);
+  assert.equal(identity.calls.commit[0].id, guard.reservationId);
+
+  // No hold (verified agent, no mandate, balanced read): reservationId and mandateId are null.
+  const noMandate = stubIdentity({ verify: () => answer({ mandate: { status: 'none', userConfirmed: false }, reservation: null }) });
+  const plain = accountReadToolTemplate({ toolName: 'read_transactions', accountRef: 'account' });
+  const readSeen = [];
+  await guardAgentTool(async (args, callContext, readGuard) => { readSeen.push(readGuard); return 'rows'; },
+    options(noMandate, { mapping: plain, policy: 'balanced', requestId: () => 'read-ids' }))({ account: 'acc-1' }, httpContext());
+  assert.equal(readSeen[0].reservationId, null);
+  assert.equal(readSeen[0].mandateId, null);
+  assert.equal(readSeen[0].verificationId, 'agv_test');
+
+  // A hold seen again on a retry that is no longer open is not handed to the handler.
+  const expired = stubIdentity({ verify: () => answer({ reservation: {
+    requested: true, performed: true, outcome: 'allowed', reservationId: RESERVATION_ID, reservationStatus: 'released', replayed: true,
+  } }) });
+  const expiredSeen = [];
+  await guardAgentTool(async (args, callContext, expiredGuard) => { expiredSeen.push(expiredGuard); return 'ok'; },
+    options(expired, { policy: () => AgentGuardDecision.allow() }))(ARGS, httpContext());
+  assert.equal(expiredSeen[0].reservationId, null);
+
+  // Failed open (data_read, verification unavailable): no verification id, nothing held.
+  const unavailable = stubIdentity({ verify: () => { throw new ServiceUnavailableError('unavailable', { statusCode: 503 }); } });
+  const openSeen = [];
+  await guardAgentTool(async (args, callContext, openGuard) => { openSeen.push(openGuard); return 'rows'; }, options(unavailable, {
+    mapping: plain, requestId: () => 'read-open', failOpenFor: ['data_read'],
+  }))({ account: 'acc-1' }, httpContext());
+  assert.equal(openSeen[0].verificationId, null);
+  assert.equal(openSeen[0].reservationId, null);
+});
+
+test('guard context: with the session option the handler sees the session state, never the token', async () => {
+  const identity = stubIdentity({ verify: () => ({ ...answer(), session: { status: 'active', binding: 'matched' } }) });
+  const seen = [];
+  const tool = guardAgentTool(async (args, callContext, guard) => { seen.push(guard); return 'ok'; },
+    options(identity, { session: sessionOption({ required: true }) }));
+  assert.equal(await tool(ARGS, sessionContext()), 'ok');
+  assert.deepEqual({ ...seen[0].session }, { presented: true, status: 'active', binding: 'matched' });
+  assert.equal(seen[0].reservationId, RESERVATION_ID);
+  assert.ok(!JSON.stringify(seen[0]).includes(SESSION_TOKEN), 'the guard context never carries the token');
+});
+
+test('guard context: a handler that reads only two arguments runs and returns as before', async () => {
+  const identity = stubIdentity();
+  const tool = guardAgentTool(async (args, callContext) => `${args.transferReference}:${callContext.customerId}`, options(identity));
+  assert.equal(await tool(ARGS, httpContext()), `TRF-TEST-1:${SUBJECT}`);
+  assert.equal(identity.calls.commit.length, 1);
 });

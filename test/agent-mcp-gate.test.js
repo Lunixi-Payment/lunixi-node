@@ -643,3 +643,124 @@ test('config: missing environment variables are named at start; --check describe
   assert.match(text, /UPSTREAM_AUTH\s+set/);
   assert.equal(text.includes(UPSTREAM_SECRET), false);
 });
+
+// ── Agent sessions ──────────────────────────────────────────────────────────
+
+const SESSION_TOKEN = `ags_${'G'.repeat(43)}`;
+
+function sessionIdentity(session) {
+  const base = stubIdentity();
+  const verify = base.agents.verify;
+  base.agents.verify = async (request) => {
+    const answer = await verify(request);
+    return session === undefined ? answer : { ...answer, session };
+  };
+  return base;
+}
+
+test('session: the header token is sent with the verification, never logged and never forwarded upstream', async (t) => {
+  const upstream = await fakeHttpUpstream(t);
+  const identity = sessionIdentity({ status: 'active', binding: 'matched' });
+  const { port, logs, lines } = await startGate(t, config(HTTP_UPSTREAM(upstream.url), {
+    session: { required: true }, forwardRequestHeaders: ['x-request-source'],
+  }), identity);
+
+  const answer = await post(port, toolCall(11, 'create_payment', { amount: '10.00', currency: 'TRY' }),
+    { ...SIGNED, ...ON_BEHALF, 'lunixi-agent-session': SESSION_TOKEN, 'x-request-source': 'agent' });
+  assert.equal(answer.status, 200);
+  assert.match(answer.text, /"text":"done"/);
+  assert.equal(identity.calls.verify[0].sessionToken, SESSION_TOKEN);
+  assert.equal(upstream.seen.length, 1);
+  assert.equal(upstream.seen[0].headers['lunixi-agent-session'], undefined, 'the session header never reaches the upstream');
+  assert.equal(upstream.seen[0].body.includes(SESSION_TOKEN), false);
+  assert.equal(logs.join('').includes(SESSION_TOKEN), false, 'the token is never logged');
+  const [line] = lines().filter((entry) => entry.event === 'tool_call');
+  assert.deepEqual(line.session, { presented: true, status: 'active', binding: 'matched' });
+});
+
+test('session: missing (required), ended or bound to another agent is refused and never forwarded', async (t) => {
+  const upstream = await fakeHttpUpstream(t);
+  const missing = await startGate(t, config(HTTP_UPSTREAM(upstream.url), { session: { required: true } }), sessionIdentity(undefined));
+  const refused = await post(missing.port, toolCall(1, 'create_payment', { amount: '10.00', currency: 'TRY' }), { ...SIGNED, ...ON_BEHALF });
+  assert.deepEqual(refused.json.result._meta['com.lunixi/agent-gate'].reasonCodes, ['session_missing']);
+
+  for (const [session, reason] of [[{ status: 'ended', binding: 'matched' }, 'session_not_active'], [{ status: 'active', binding: 'key_mismatch' }, 'session_binding_mismatch']]) {
+    const identity = sessionIdentity(session);
+    const gate = await startGate(t, config(HTTP_UPSTREAM(upstream.url), { session: { header: 'x-agent-session' } }), identity);
+    const answer = await post(gate.port, toolCall(2, 'create_payment', { amount: '10.00', currency: 'TRY' }),
+      { ...SIGNED, ...ON_BEHALF, 'x-agent-session': SESSION_TOKEN });
+    assert.deepEqual(answer.json.result._meta['com.lunixi/agent-gate'].reasonCodes, [reason]);
+    assert.equal(identity.calls.verify[0].sessionToken, SESSION_TOKEN);
+    assert.equal(gate.logs.join('').includes(SESSION_TOKEN), false);
+  }
+  assert.equal(upstream.seen.length, 0);
+});
+
+test('config: session header checks; --check shows the session line', () => {
+  const upstream = { type: 'http', url: 'https://up.example.com/mcp' };
+  const forwarded = issuesOf(config(upstream, { session: { header: 'Lunixi-Agent-Session' }, forwardRequestHeaders: ['lunixi-agent-session'] }));
+  assert.ok(forwarded.issues.some((entry) => entry.field === 'forwardRequestHeaders'));
+  for (const header of ['mcp-session-id', 'content-type', 'bad header']) {
+    assert.ok(issuesOf(config(upstream, { session: { header } })).issues.some((entry) => entry.field === 'session.header'), header);
+  }
+  assert.ok(issuesOf(config(upstream, { session: { required: 'yes' } })).issues.some((entry) => entry.field === 'session.required'));
+  assert.ok(issuesOf(config(upstream, { session: { token: 'x' } })).issues.some((entry) => entry.field === 'session.token'));
+
+  const settings = checkAgentMcpGateConfig(config(upstream, { session: { required: true } }));
+  assert.deepEqual({ ...settings.session }, { header: 'lunixi-agent-session', required: true });
+  assert.match(describeAgentMcpGate(settings), /Agent session:\s+header lunixi-agent-session \(required/);
+  assert.match(describeAgentMcpGate(checkAgentMcpGateConfig(config(upstream))), /Agent session:\s+not used/);
+});
+
+// ── Signed body (`requireBodyBound`) ────────────────────────────────────────
+
+function boundIdentity(bodyBound) {
+  const base = stubIdentity();
+  const verify = base.agents.verify;
+  base.agents.verify = async (request) => {
+    const answer = await verify(request);
+    return bodyBound === undefined ? answer : { ...answer, bodyBound };
+  };
+  return base;
+}
+
+function digestHeader(body) {
+  return { 'content-digest': `sha-256=:${crypto.createHash('sha256').update(body).digest('base64')}:` };
+}
+
+test('signed body: the arguments are checked against the signed body; requireBodyBound refuses an unbound call', async (t) => {
+  const upstream = await fakeHttpUpstream(t);
+  const body = JSON.stringify(toolCall(21, 'create_payment', { amount: '10.00', currency: 'TRY' }));
+
+  const bound = boundIdentity(true);
+  const allowed = await startGate(t, config(HTTP_UPSTREAM(upstream.url), { requireBodyBound: true }), bound);
+  const answer = await post(allowed.port, body, { ...SIGNED, ...ON_BEHALF, ...digestHeader(body) });
+  assert.match(answer.text, /"text":"done"/);
+  assert.equal(bound.calls.verify[0].agentProof.httpSignature.bodyDigest, digestHeader(body)['content-digest']);
+  const [line] = allowed.lines().filter((entry) => entry.event === 'tool_call');
+  assert.equal(line.argumentsBodyCheck, 'matched');
+  assert.equal(allowed.logs.join('').includes('10.00'), false, 'the arguments are never logged');
+
+  const unbound = boundIdentity(false);
+  const refusedGate = await startGate(t, config(HTTP_UPSTREAM(upstream.url), { requireBodyBound: true }), unbound);
+  const refused = await post(refusedGate.port, body, { ...SIGNED, ...ON_BEHALF, ...digestHeader(body) });
+  assert.deepEqual(refused.json.result._meta['com.lunixi/agent-gate'].reasonCodes, ['body_not_bound']);
+  assert.equal(unbound.calls.release.length, 1);
+  assert.equal(upstream.seen.length, 1, 'the refused call was not forwarded');
+
+  const plain = await startGate(t, config(HTTP_UPSTREAM(upstream.url)), boundIdentity(undefined));
+  const passed = await post(plain.port, body, { ...SIGNED, ...ON_BEHALF });
+  assert.match(passed.text, /"text":"done"/, 'without requireBodyBound the gate behaves as before');
+  assert.equal(plain.lines().find((entry) => entry.event === 'tool_call').argumentsBodyCheck, 'not_available');
+});
+
+test('config: requireBodyBound is true, false or "auto"; --check shows it only when set', () => {
+  const upstream = { type: 'http', url: 'https://up.example.com/mcp' };
+  assert.ok(issuesOf(config(upstream, { requireBodyBound: 'always' })).issues.some((entry) => entry.field === 'requireBodyBound'));
+  const auto = checkAgentMcpGateConfig(config(upstream, { requireBodyBound: 'auto' }));
+  assert.equal(auto.requireBodyBound, 'auto');
+  assert.match(describeAgentMcpGate(auto), /Signed body:\s+required for money movements and commitments under strict/);
+  const unset = checkAgentMcpGateConfig(config(upstream));
+  assert.equal('requireBodyBound' in unset, false);
+  assert.equal(/Signed body:/.test(describeAgentMcpGate(unset)), false);
+});

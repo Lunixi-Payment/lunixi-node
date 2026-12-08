@@ -17,6 +17,11 @@ const { contentDigest } = require('../identity/content-digest');
  *                   forwarded as `contentDigest`, with `bodyDigest` (the
  *                   digest of the body you received) when the extractor can
  *                   read the raw body
+ *   rawBody         (optional) the raw body the digest was computed over.
+ *                   The agent gate parses the tool arguments from it when
+ *                   the server answers `bodyBound: true`, to check that your
+ *                   tool runs with the arguments the agent signed. It never
+ *                   leaves your process and is never logged
  *
  * Nothing here verifies anything: verification happens in Lunixi
  * (`identity.agents.verify`). Header values are not logged or put in errors.
@@ -87,7 +92,10 @@ function splitTarget(target) {
  * it. When the request carries a `Content-Digest` header, the extractor
  * forwards it as `contentDigest` and, with `rawBody`, adds `bodyDigest`
  * (`contentDigest(rawBody)`) so that a signature covering the body can be
- * checked (`bodyBound` in the answer). The raw body never leaves your server.
+ * checked (`bodyBound` in the answer). The extractor also returns that body
+ * (`rawBody`) to the agent gate, which compares the arguments signed in it
+ * with the arguments your tool receives. The raw body never leaves your
+ * server.
  *
  * No `Signature`, `Signature-Input` or `Signature-Agent` header: the proof is
  * null (the evidence then says no agent proof was presented).
@@ -136,6 +144,7 @@ function streamableHttpProofExtractor(options = {}) {
       if (body !== undefined && body !== null) {
         if (typeof body.then === 'function') throw new ConfigurationError('streamableHttpProofExtractor: rawBody must return the body, not a promise.');
         httpSignature.bodyDigest = contentDigest(body, bodyDigestAlgorithm(declared));
+        return { transport: 'http', httpSignature, rawBody: body };
       }
     }
     return { transport: 'http', httpSignature };

@@ -8792,6 +8792,12 @@ export interface IdentityAnalyzeRequest {
   account?: JsonObject;
   metadata?: JsonObject;
   paymentId?: string;
+  /**
+   * Replay-protection nonce, 1-200 characters. Without it the SDK generates a
+   * random one per call; every attempt of the call sends the same nonce.
+   * A nonce reused with a different body is refused (`identity.analysis.nonce_reuse`).
+   */
+  requestNonce?: string;
 }
 
 /** Signals, not a verdict. */
@@ -8843,10 +8849,46 @@ export class IdentityClient {
 export const IDENTITY_AGENT_VERIFY_FIELDS: readonly string[];
 export const IDENTITY_AGENT_VERIFY_CONTEXT_FIELDS: readonly string[];
 export const IDENTITY_AGENT_MANDATE_CREATE_FIELDS: readonly string[];
+/** One entry of a mandate's `actions` (`requireBodyBound` overrides `integrity.requireBodyBound` for the action). */
+export const IDENTITY_AGENT_MANDATE_ACTION_FIELDS: readonly string[];
+/** `integrity` of a mandate: `requireBodyBound`. */
+export const IDENTITY_AGENT_MANDATE_INTEGRITY_FIELDS: readonly string[];
+/** Body of `agents.commitReservation` (`currency`, `action`, `recipientRef`, `agentKeyId` checked only when sent). */
 export const IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS: readonly string[];
+/** Optional body of `agents.createReservationConfirmationChallenge`: `recipientDisplay`. */
+export const IDENTITY_AGENT_RESERVATION_CHALLENGE_FIELDS: readonly string[];
+/** `recipientDisplay`: at most 128 characters. */
+export const IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_LENGTH: 128;
+/** `recipientDisplay`: at most 6 digits (masked). */
+export const IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_DIGITS: 6;
+/** Members of a reservation confirmation challenge's `context`, server order. */
+export const IDENTITY_AGENT_CONFIRMATION_CONTEXT_FIELDS: readonly string[];
+export const IDENTITY_AGENT_CONFIRMATION_CONTEXT_TYPE: 'agent_confirmation_context';
+/** The `context.v` `verifyConfirmationChallenge` accepts. */
+export const IDENTITY_AGENT_CONFIRMATION_CONTEXT_VERSION: 1;
+/** Members of a reservation confirmation challenge's `statement`. */
+export const IDENTITY_AGENT_CONFIRMATION_STATEMENT_FIELDS: readonly string[];
 export const IDENTITY_AGENT_RESERVATION_RELEASE_FIELDS: readonly string[];
 /** Body of `agents.confirmReservation`: `confirmation`, `idempotencyKey`. */
 export const IDENTITY_AGENT_RESERVATION_CONFIRM_FIELDS: readonly string[];
+/** Body of `agents.openSession`. */
+export const IDENTITY_AGENT_SESSION_OPEN_FIELDS: readonly string[];
+/** `context` of `agents.openSession`: `toolName`. */
+export const IDENTITY_AGENT_SESSION_OPEN_CONTEXT_FIELDS: readonly string[];
+/** Body of `agents.introspectSession`: `sessionToken`, `agentProof`. */
+export const IDENTITY_AGENT_SESSION_INTROSPECT_FIELDS: readonly string[];
+/** Body of `agents.refreshSession`: `idempotencyKey`, `ttlSeconds`. */
+export const IDENTITY_AGENT_SESSION_REFRESH_FIELDS: readonly string[];
+/** Body of `agents.endSession`: `endReason`. */
+export const IDENTITY_AGENT_SESSION_END_FIELDS: readonly string[];
+/** Stored status of an agent session (`status` filter of `agentMandates.listSessions`). */
+export const IDENTITY_AGENT_SESSION_STATUSES: readonly IdentityAgentSessionStatus[];
+/** `session.status` of `introspectSession` and of `verify` with `sessionToken` (adds `not_found`). */
+export const IDENTITY_AGENT_SESSION_LOOKUP_STATUSES: readonly IdentityAgentSessionLookupStatus[];
+export const IDENTITY_AGENT_SESSION_END_REASONS: readonly IdentityAgentSessionEndReason[];
+/** `endReason` accepted by `agents.endSession`. */
+export const IDENTITY_AGENT_SESSION_REQUESTED_END_REASONS: readonly IdentityAgentSessionRequestedEndReason[];
+export const IDENTITY_AGENT_SESSION_BINDINGS: readonly IdentityAgentSessionBinding[];
 /** `agentProof.httpSignature` of `agents.verify`. */
 export const IDENTITY_AGENT_HTTP_SIGNATURE_FIELDS: readonly string[];
 /** `confirmation` (passkey assertion) of `agentMandates.create` and `agents.commitReservation`. */
@@ -8864,16 +8906,59 @@ export const IDENTITY_AGENT_CONTENT_DIGEST_ALGORITHMS: readonly IdentityAgentCon
 /** `agent.reasonCodes` when a signature covering the body could not be bound to it. */
 export const IDENTITY_AGENT_CONTENT_DIGEST_REASON_CODES: readonly IdentityAgentContentDigestReasonCode[];
 /** Version of the action catalog the constants describe. */
-export const IDENTITY_AGENT_ACTION_CATALOG_VERSION: 1;
-/** The 13 product families of the action catalog, server order. */
+export const IDENTITY_AGENT_ACTION_CATALOG_VERSION: 2;
+/** The 14 product families of the action catalog, server order (`auth` since version 2). */
 export const IDENTITY_AGENT_ACTION_FAMILIES: readonly IdentityAgentActionFamily[];
-/** The 70 action codes of catalog version 1 (`<family>.<type>`), server order. Not closed: `custom:<name>` is accepted too. */
+/** The 76 action codes of catalog version 2 (`<family>.<type>`), server order. Not closed: `custom:<name>` is accepted too. */
 export const IDENTITY_AGENT_ACTIONS: readonly string[];
 export const IDENTITY_AGENT_ACTION_NATURES: readonly IdentityAgentActionNature[];
 export const IDENTITY_AGENT_ACTION_LIMIT_FORMS: readonly IdentityAgentActionLimitForm[];
 export const IDENTITY_AGENT_ACTION_RISKS: readonly IdentityAgentActionRisk[];
 export const IDENTITY_AGENT_RESERVATION_OUTCOMES: readonly IdentityAgentReservationOutcome[];
 export const IDENTITY_AGENT_RESERVATION_STATUSES: readonly IdentityAgentReservationStatus[];
+/** `releaseReason` of a hold (`mandate_revoked`: the mandate or an ancestor was revoked). */
+export const IDENTITY_AGENT_RESERVATION_RELEASE_REASONS: readonly IdentityAgentReservationReleaseReason[];
+/** `include` values of `agents.verify`: `trust`, `agentHistory`. */
+export const IDENTITY_AGENT_VERIFY_INCLUDE_VALUES: readonly IdentityAgentVerifyInclude[];
+/** Members of `trust` (`include: ['trust']`). */
+export const IDENTITY_AGENT_TRUST_FIELDS: readonly string[];
+export const IDENTITY_AGENT_TRUST_PUBLISHER_STATES: readonly IdentityAgentTrustPublisherState[];
+/** `trust.session.status`: a lookup status, `not_presented`, or `active` / `not_opened` when opening a session. */
+export const IDENTITY_AGENT_TRUST_SESSION_STATUSES: readonly string[];
+/** Members of `agentHistory` (`include: ['agentHistory']`). */
+export const IDENTITY_AGENT_HISTORY_FIELDS: readonly string[];
+/** Members of the `agents.getIssuerHistory` answer. */
+export const IDENTITY_AGENT_ISSUER_HISTORY_FIELDS: readonly string[];
+/** Members of a mandate's `limits`. */
+export const IDENTITY_AGENT_MANDATE_LIMITS_FIELDS: readonly string[];
+/** Members of a mandate's `delegation`: `allowed`, `maxDepth`. */
+export const IDENTITY_AGENT_MANDATE_DELEGATION_FIELDS: readonly string[];
+export const IDENTITY_AGENT_DELEGATION_MIN_DEPTH: 1;
+export const IDENTITY_AGENT_DELEGATION_MAX_DEPTH: 3;
+/** Body of `agentMandates.createDelegation`. */
+export const IDENTITY_AGENT_DELEGATION_CREATE_FIELDS: readonly string[];
+/** `details.reason` of `identity.agent_mandate.delegation_refused`. */
+export const IDENTITY_AGENT_DELEGATION_REFUSAL_REASONS: readonly IdentityAgentDelegationRefusalReason[];
+/** Members of one link of `agentMandates.getChain`. */
+export const IDENTITY_AGENT_MANDATE_CHAIN_LINK_FIELDS: readonly string[];
+/** Body of `agentMandates.revokeAll`. */
+export const IDENTITY_AGENT_REVOKE_ALL_FIELDS: readonly string[];
+/** Body of `agentMandates.search`: `subjectRef`, `status`, `issuerId`, `limit`, `cursor`. */
+export const IDENTITY_AGENT_MANDATE_SEARCH_FIELDS: readonly string[];
+export const IDENTITY_AGENT_REVOKE_ALL_SELECTORS: readonly ('subject' | 'issuer')[];
+/** Members of the `agentMandates.revokeAll` answer. */
+export const IDENTITY_AGENT_REVOKE_ALL_RESULT_FIELDS: readonly string[];
+export const IDENTITY_AGENT_REVOKE_ALL_BATCH_LIMIT: 500;
+/** Body of `agents.setEmergencyStop`. */
+export const IDENTITY_AGENT_EMERGENCY_STOP_FIELDS: readonly string[];
+/** Body of `agents.addEndpointDomain`. */
+export const IDENTITY_AGENT_ENDPOINT_DOMAIN_FIELDS: readonly string[];
+export const IDENTITY_AGENT_ENDPOINT_DOMAIN_MAX: 50;
+/** `details.reason` of `identity.agent_endpoint_domain.invalid_input`. */
+export const IDENTITY_AGENT_ENDPOINT_DOMAIN_REJECTIONS: readonly string[];
+export const IDENTITY_AGENT_PUBLISHER_DIRECTORY_STATUSES: readonly ('listed' | 'suspended')[];
+/** Members of one publisher directory entry. */
+export const IDENTITY_AGENT_PUBLISHER_DIRECTORY_ENTRY_FIELDS: readonly string[];
 
 /**
  * `"sha256:" + lowercase hex` of SHA-256 over the canonical JSON (RFC 8785,
@@ -8892,6 +8977,51 @@ export function canonicalArgumentsJson(value: unknown): string;
  * `ConfigurationError`. Send it as `agentProof.httpSignature.bodyDigest`.
  */
 export function contentDigest(body: string | Uint8Array | ArrayBuffer | ArrayBufferView, algorithm?: IdentityAgentContentDigestAlgorithm): string;
+/**
+ * `contextDigest` of a reservation confirmation context: lowercase hex of
+ * SHA-256 over its canonical JSON (the canonical JSON of `argumentsDigest`).
+ * Throws `ConfigurationError` for a value that is not a plain object.
+ */
+export function confirmationContextDigest(context: IdentityAgentConfirmationContext | Record<string, unknown>): string;
+/**
+ * `base64url(SHA-256(serverNonce bytes || contextDigest bytes))`. Throws
+ * `ConfigurationError` when `serverNonce` is not the base64url of 32 bytes or
+ * `contextDigest` not 64 lowercase hex characters.
+ */
+export function deriveConfirmationChallenge(serverNonce: string, contextDigest: string): string;
+/** The public JWK `passkeyPublicKeyFromSpki` returns: only the members Lunixi accepts for the algorithm. */
+export type PasskeyPublicJwk =
+  | { readonly kty: 'EC'; readonly crv: 'P-256'; readonly x: string; readonly y: string }
+  | { readonly kty: 'OKP'; readonly crv: 'Ed25519'; readonly x: string }
+  | { readonly kty: 'RSA'; readonly n: string; readonly e: string };
+/** Spread into `identity.agentConfirmationKeys.register` next to `subject`, `credentialId` and `rpId`. */
+export interface PasskeyRegistrationKey {
+  readonly publicKey: PasskeyPublicJwk;
+  readonly algorithm: IdentityAgentConfirmationAlgorithm;
+}
+/**
+ * The `publicKey` (public JWK) and `algorithm` of `identity.agentConfirmationKeys.register` from what the browser
+ * returns at passkey registration: `spki` = `AuthenticatorAttestationResponse.getPublicKey()` (DER
+ * SubjectPublicKeyInfo; base64url or bytes), `coseAlgorithm` = `getPublicKeyAlgorithm()`. Accepted: -7 (ES256, EC
+ * P-256), -8 (EdDSA, Ed25519), -257 (RS256, RSA of at least 2048 bits). Any other algorithm, a key that does not
+ * match it, input that is not SPKI and private key material throw `ConfigurationError` (never with key bytes).
+ * No CBOR attestation object is parsed; Lunixi does not check attestation.
+ */
+export function passkeyPublicKeyFromSpki(spki: string | Uint8Array | ArrayBuffer | ArrayBufferView, coseAlgorithm: number): PasskeyRegistrationKey;
+/**
+ * True when `challenge` is derived from `serverNonce` and the digest of
+ * `context`, and `contextDigest` (when present) is that digest; compared in
+ * constant time. Malformed members, a context with an unknown `typ` / `v`, or
+ * an answer without `serverNonce` / `context` answer false. Throws
+ * `ConfigurationError` only when `answer` is not an object. It does not say
+ * the context is the one you expected: compare it with your own call too.
+ */
+export function verifyConfirmationChallenge(answer: {
+  serverNonce?: string;
+  context?: IdentityAgentConfirmationContext | Record<string, unknown>;
+  contextDigest?: string;
+  challenge?: string;
+}): boolean;
 export const IDENTITY_AGENT_SURFACES: readonly IdentityAgentSurface[];
 export const IDENTITY_AGENT_PRODUCT_CONTEXTS: readonly IdentityAgentProductContext[];
 export const IDENTITY_AGENT_CLASSIFICATIONS: readonly IdentityAgentClassification[];
@@ -8919,6 +9049,7 @@ export const IdentityAgentErrorCode: {
   readonly MANDATE_INVALID_STATUS_FILTER: 'identity.agent_mandate.invalid_status_filter';
   readonly RESERVATION_NOT_FOUND: 'identity.agent_mandate.reservation_not_found';
   readonly RESERVATION_NOT_OPEN: 'identity.agent_mandate.reservation_not_open';
+  readonly RECEIPT_NOT_FOUND: 'identity.agent_mandate.receipt_not_found';
   readonly CONFIRMATION_KEY_INVALID_INPUT: 'identity.agent_confirmation_key.invalid_input';
   readonly CONFIRMATION_KEY_ALREADY_REGISTERED: 'identity.agent_confirmation_key.already_registered';
   readonly CONFIRMATION_KEY_RP_ID_NOT_REGISTERED: 'identity.agent_confirmation_key.rp_id_not_registered';
@@ -8928,6 +9059,26 @@ export const IdentityAgentErrorCode: {
   readonly VERIFICATION_INVALID_FILTER: 'identity.agent_verification.invalid_filter';
   readonly VERIFICATION_INVALID_CURSOR: 'identity.agent_verification.invalid_cursor';
   readonly VERIFICATION_NOT_FOUND: 'identity.agent_verification.not_found';
+  readonly SESSION_INVALID_INPUT: 'identity.agent_session.invalid_input';
+  readonly SESSION_INVALID_PAYLOAD: 'identity.agent_session.invalid_payload';
+  readonly SESSION_INVALID_TOKEN: 'identity.agent_session.invalid_token';
+  readonly SESSION_NOT_FOUND: 'identity.agent_session.not_found';
+  readonly SESSION_UNAVAILABLE: 'identity.agent_session.unavailable';
+  readonly SESSION_INVALID_CURSOR: 'identity.agent_session.invalid_cursor';
+  readonly SESSION_INVALID_STATUS_FILTER: 'identity.agent_session.invalid_status_filter';
+  readonly MANDATE_DELEGATION_REFUSED: 'identity.agent_mandate.delegation_refused';
+  readonly POLICY_INVALID_INPUT: 'identity.agent_policy.invalid_input';
+  readonly HISTORY_INVALID_INPUT: 'identity.agent_history.invalid_input';
+  readonly HISTORY_ISSUER_NOT_FOUND: 'identity.agent_history.issuer_not_found';
+  readonly REGISTRY_INVALID_INPUT: 'identity.agent_registry.invalid_input';
+  readonly ENDPOINT_DOMAIN_INVALID_INPUT: 'identity.agent_endpoint_domain.invalid_input';
+  readonly ENDPOINT_DOMAIN_LIMIT_REACHED: 'identity.agent_endpoint_domain.limit_reached';
+  readonly ENDPOINT_DOMAIN_NOT_FOUND: 'identity.agent_endpoint_domain.not_found';
+  readonly PUBLISHER_DIRECTORY_INVALID_INPUT: 'identity.agent_publisher_directory.invalid_input';
+  readonly PUBLISHER_DIRECTORY_NOT_FOUND: 'identity.agent_publisher_directory.not_found';
+  readonly PUBLISHER_DIRECTORY_NOT_ENABLED: 'identity.agent_publisher_directory.not_enabled';
+  readonly PUBLISHER_DIRECTORY_ENTRY_SUSPENDED: 'identity.agent_publisher_directory.entry_suspended';
+  readonly PUBLISHER_DIRECTORY_ISSUER_CONFLICT: 'identity.agent_publisher_directory.issuer_conflict';
 };
 export type IdentityAgentErrorCodeValue = (typeof IdentityAgentErrorCode)[keyof typeof IdentityAgentErrorCode];
 
@@ -8945,18 +9096,30 @@ export type IdentityAgentMandateReasonCode =
   | 'recipient_not_allowed' | 'currency_mismatch' | 'per_transaction_limit' | 'count_limit' | 'total_limit' | 'not_found'
   | 'action_not_allowed' | 'tool_not_allowed' | 'audience_mismatch' | 'amount_missing' | 'data_scope_not_allowed'
   | 'instrument_not_allowed' | 'institution_not_allowed' | 'action_per_transaction_limit' | 'action_count_limit'
-  | 'action_total_limit' | 'velocity_amount_limit' | 'velocity_count_limit' | 'confirmation_required';
+  | 'action_total_limit' | 'velocity_amount_limit' | 'velocity_count_limit' | 'confirmation_required' | 'body_not_bound'
+  | 'agent_operations_suspended' | 'issuer_inactive' | 'parent_not_active' | 'amount_not_allowed';
 export type IdentityAgentConsumptionSkipReason =
-  | 'consume_not_requested' | 'mandate_not_provided' | 'agent_not_verified' | 'subject_ref_missing' | 'replay_unprotected';
+  | 'consume_not_requested' | 'mandate_not_provided' | 'agent_not_verified' | 'subject_ref_missing' | 'replay_unprotected'
+  | 'session_not_active' | 'session_binding_mismatch' | 'session_limit' | 'catalog_version_unsupported'
+  | 'agent_operations_suspended';
 export type IdentityAgentActionFamily =
   | 'account' | 'transfer' | 'payee' | 'card' | 'payment' | 'wallet' | 'loan' | 'investment' | 'insurance' | 'open_banking'
-  | 'commercial' | 'profile' | 'support';
-export type IdentityAgentActionNature = 'money_movement' | 'commitment' | 'setting_change' | 'data_read';
+  | 'commercial' | 'profile' | 'support' | 'auth';
+export type IdentityAgentActionNature = 'money_movement' | 'commitment' | 'setting_change' | 'data_read' | 'access';
 export type IdentityAgentActionLimitForm = 'amount' | 'count' | 'data_scope' | 'allow_list';
 export type IdentityAgentActionRisk = 'low' | 'medium' | 'high';
 export type IdentityAgentReservationOutcome =
   | 'committed' | 'released' | 'reservation_expired' | 'reservation_committed' | 'reservation_released'
-  | 'amount_mismatch' | 'arguments_mismatch' | 'confirmation_required' | 'confirmation_invalid' | 'confirmed';
+  | 'amount_mismatch' | 'arguments_mismatch' | 'confirmation_required' | 'confirmation_invalid' | 'confirmed'
+  | 'currency_mismatch' | 'action_mismatch' | 'recipient_mismatch' | 'agent_key_mismatch'
+  | 'agent_operations_suspended' | 'issuer_inactive' | 'parent_not_active';
+export type IdentityAgentReservationReleaseReason = 'requested' | 'expired' | 'subject_erased' | 'mandate_revoked';
+export type IdentityAgentVerifyInclude = 'trust' | 'agentHistory';
+export type IdentityAgentTrustPublisherState = 'verified' | 'unverified' | 'failed';
+export type IdentityAgentDelegationRefusalReason =
+  | 'not_subset' | 'exceeds_parent' | 'looser_than_parent' | 'currency_mismatch' | 'before_parent' | 'after_parent'
+  | 'differs_from_parent' | 'not_allowed' | 'exceeds_max_depth' | 'same_issuer' | 'subject_mismatch' | 'parent_not_active'
+  | 'agent_operations_suspended' | 'issuer_inactive' | 'issuer_not_registered' | 'issuer_mismatch' | 'not_supported';
 export type IdentityAgentReservationStatus = 'reserved' | 'committed' | 'released' | 'expired' | 'rejected';
 export type IdentityAgentConfirmationAlgorithm = 'ES256' | 'RS256' | 'EdDSA';
 export type IdentityAgentConfirmationKeyStatus = 'active' | 'revoked';
@@ -8967,7 +9130,15 @@ export type IdentityAgentConfirmationReasonCode =
   | 'signature_invalid' | 'sign_count_regressed';
 export type IdentityAgentRecommendationDecision = 'allow' | 'deny' | 'require_confirmation';
 export type IdentityAgentRecommendationReasonCode =
-  | 'agent_proof_failed' | 'agent_proof_missing' | 'mandate_not_provided' | 'mandate_refused' | 'confirmation_required';
+  | 'agent_proof_failed' | 'agent_proof_missing' | 'mandate_not_provided' | 'mandate_refused' | 'confirmation_required'
+  | 'session_not_active' | 'session_binding_mismatch' | 'body_not_bound' | 'agent_operations_suspended';
+export type IdentityAgentSessionStatus = 'active' | 'ended' | 'expired';
+export type IdentityAgentSessionLookupStatus = IdentityAgentSessionStatus | 'not_found';
+export type IdentityAgentSessionEndReason =
+  | 'logout' | 'mandate_revoked' | 'subject_erased' | 'expired' | 'idle_timeout' | 'ended_by_merchant';
+export type IdentityAgentSessionRequestedEndReason = 'logout' | 'ended_by_merchant';
+/** Whether the agent that signed this call opened the session. */
+export type IdentityAgentSessionBinding = 'matched' | 'issuer_mismatch' | 'key_mismatch' | 'proof_failed' | 'proof_missing';
 export type IdentityAgentPolicyPreset = 'strict' | 'balanced' | 'observe';
 export type IdentityAgentContentDigestAlgorithm = 'sha-256' | 'sha-512';
 export type IdentityAgentContentDigestReasonCode =
@@ -8997,10 +9168,118 @@ export interface IdentityAgentConfirmation {
 /** A single-use challenge (5 minutes) for the passkey prompt. */
 export interface IdentityAgentConfirmationChallenge {
   challengeId: string;
-  /** base64url (32 random bytes): pass it to the passkey prompt as is. */
+  /**
+   * base64url (32 bytes): pass it to the passkey prompt as is. Random for a
+   * mandate; for a hold derived as `base64url(SHA-256(serverNonce bytes ||
+   * contextDigest bytes))` (`verifyConfirmationChallenge`).
+   */
   challenge: string;
   purpose: 'mandate_create' | 'reservation_commit' | string;
   expiresAt: string;
+  /** Hold only: 32 random bytes, base64url. */
+  serverNonce?: string;
+  /** Hold only: SHA-256 (64 lowercase hex) of the canonical JSON of `context`. */
+  contextDigest?: string;
+  /** Hold only: what the challenge is bound to. */
+  context?: IdentityAgentConfirmationContext;
+  /** Hold only: show it to the user exactly as returned BEFORE the passkey prompt. */
+  statement?: IdentityAgentConfirmationStatement;
+}
+
+/** The context a hold's confirmation challenge is derived from (`recipientHash` only when the hold carries a recipient). */
+export interface IdentityAgentConfirmationContext {
+  typ: 'agent_confirmation_context';
+  v: 1;
+  mandateId: string;
+  reservationId: string;
+  action: string | null;
+  /** Minor-unit integer string, or null for an action without an amount. */
+  amount: string | null;
+  currency: string | null;
+  /** Keyed hash of the hold's recipient reference (never the reference itself). */
+  recipientHash?: string;
+  argumentsDigest: string | null;
+  /** The verified agent publisher. */
+  agentIssuerId: string;
+  /** The key that signed the hold's agent call, or null. */
+  agentKeyId: string | null;
+  /** The hold's expiry (ISO 8601, milliseconds, `Z`). */
+  expiresAt: string;
+}
+
+/**
+ * What the user confirms: show it exactly as returned before the passkey
+ * prompt. `recipient` only when you sent `recipientDisplay` (not stored).
+ */
+export interface IdentityAgentConfirmationStatement {
+  action: string | null;
+  amount: string | null;
+  currency: string | null;
+  recipient?: string;
+  agentPublisher: string;
+}
+
+/** Options of `agents.createReservationConfirmationChallenge`. */
+export interface IdentityAgentReservationChallengeOptions {
+  /** The recipient as you show it, masked by you: 1-128 characters, at most 6 digits. Returned in `statement.recipient`; not stored. */
+  recipientDisplay?: string;
+}
+
+/** The transaction receipt content (`receiptDigest` = SHA-256 hex of its canonical JSON). No raw signature, recipient or credential. */
+export interface IdentityAgentTransactionReceipt {
+  typ: 'agent_transaction_receipt';
+  v: 1;
+  merchantId: string;
+  mandateId: string;
+  reservationId: string;
+  agentVerification: {
+    verificationId: string | null;
+    issuerId: string | null;
+    keyId: string | null;
+    bodyBound: boolean | null;
+    /** `sha256:` + hex of the `Signature` header (never the signature). */
+    signatureDigest: string | null;
+  };
+  reservation: {
+    action: string | null;
+    toolName: string | null;
+    amount: string | null;
+    currency: string | null;
+    recipientHash: string | null;
+    argumentsDigest: string | null;
+    reservedAt: string;
+    expiresAt: string;
+  };
+  confirmation: null | {
+    method: 'passkey';
+    credentialIdHash: string | null;
+    challengeId: string | null;
+    challenge: string | null;
+    contextDigest: string | null;
+    statementDigest: string | null;
+    confirmedAt: string | null;
+  };
+  committedAt: string;
+  /** Only for a delegated mandate's commit: the chain from the root to this mandate. */
+  chain?: Array<{ mandateId: string; depth: number }>;
+}
+
+/** Answer of `agents.getReservationReceipt`. */
+export interface IdentityAgentReservationReceipt {
+  reservationId: string;
+  mandateId: string;
+  /** Null after the customer's data was erased (the digest and the times stay). */
+  receipt: IdentityAgentTransactionReceipt | null;
+  receiptDigest: string;
+  /** Null when the receipt could not be signed. */
+  signingAlg: string | null;
+  /** True only for an asymmetric signature; `receiptJws` and `signingKid` are then present. */
+  verifiable: boolean;
+  receiptJws?: string;
+  signingKid?: string;
+  createdAt: string;
+  /** Only when the customer's data was erased. */
+  subjectErasedAt?: string;
 }
 
 /** The server's advice about one agent call, from the agent policy you chose in the panel. Not a payment or fraud decision. */
@@ -9061,6 +9340,52 @@ export interface IdentityAgentVerifyRequest {
   action?: string;
   /** `sha256:` + 64 lowercase hex, from `argumentsDigest(toolArguments)`. */
   argumentsDigest?: string;
+  /**
+   * The agent session token (`ags_` + 43 base64url characters) the agent presented. The answer then carries
+   * `session`; the mandate is debited or held only for an active session opened by the agent that signed this call.
+   */
+  sessionToken?: string;
+  /** Optional answer blocks: `trust` and / or `agentHistory`, each once. Without it the answer is unchanged. */
+  include?: IdentityAgentVerifyInclude[];
+}
+
+/** Two counts of one window. */
+export interface IdentityAgentHistoryCounts {
+  verifications: number;
+  failedProofs: number;
+}
+
+/** `agentHistory` of `agents.verify`: facts about the publisher at your account (this call excluded). Not a score. */
+export interface IdentityAgentHistorySummary {
+  issuerId: string;
+  firstSeenAt: string | null;
+  lastSeenAt: string | null;
+  last24h: IdentityAgentHistoryCounts;
+  last30d: IdentityAgentHistoryCounts;
+  /** True when the 30-day window held more than the newest 10,000 verifications counted. */
+  windowCapped: boolean;
+}
+
+/** Answer of `agents.getIssuerHistory`. */
+export interface IdentityAgentIssuerHistory extends IdentityAgentHistorySummary {
+  keyId: string | null;
+  /** Mandate refusals by reason. */
+  mandateRefusals: { last24h: Record<string, number>; last30d: Record<string, number> };
+  invalidConfirmations: { last24h: number; last30d: number };
+  /** Ended agent sessions by end reason. */
+  sessionsEnded: { last24h: Record<string, number>; last30d: Record<string, number> };
+  computedAt: string;
+}
+
+/** `trust` of `agents.verify`: separate layers, never a score. Verified is not the same as trusted. */
+export interface IdentityAgentTrustLayers {
+  publisher: IdentityAgentTrustPublisherState | string;
+  /** `{ status: 'not_presented' }` when no `sessionToken` was sent. */
+  session: { status: string; binding?: IdentityAgentSessionBinding | string };
+  bodyBound: boolean;
+  /** The mandate was confirmed with the user's passkey when created (not a confirmation of this call). */
+  userConfirmed: boolean;
+  history: { firstSeenAt: string | null; verifications30d: number; failedProofs30d: number } | null;
 }
 
 export interface IdentityAgentVerifyContext {
@@ -9111,6 +9436,8 @@ export interface IdentityAgentMandateConsumption {
   status?: IdentityAgentMandateStatus | string;
   /** Minor-unit integer string. */
   remainingTotal?: string;
+  /** A delegated mandate's refusal: the mandate that refused (itself or an ancestor; id only). */
+  refusedByMandateId?: string;
 }
 
 /**
@@ -9139,6 +9466,8 @@ export interface IdentityAgentMandateReservation {
   status?: IdentityAgentMandateStatus | string;
   /** Minor-unit integer string: total minus committed minus open holds. */
   availableTotal?: string;
+  /** A delegated mandate's refusal: the mandate that refused (itself or an ancestor; id only). */
+  refusedByMandateId?: string;
 }
 
 /** Present only when the request had `action`. */
@@ -9166,7 +9495,9 @@ export interface IdentityAgentVerification {
   /**
    * True when the agent's verified signature covers `content-digest` and that
    * digest equals your `bodyDigest`: the body you received is the one the
-   * agent signed. Missing in answers of older gateways.
+   * agent signed. A mandate with `integrity.requireBodyBound` (or an action
+   * with `requireBodyBound`) is neither debited nor held when it is not true
+   * (`body_not_bound`). Missing in answers of older gateways.
    */
   bodyBound?: boolean;
   /** Only with `bodyBound: true`. */
@@ -9177,6 +9508,105 @@ export interface IdentityAgentVerification {
   expiresAt: string;
   /** True when the same `idempotencyKey` was answered before (the content is the first answer). */
   replayed: boolean;
+  /** Only when the request had `sessionToken`. `binding` is absent when `status` is `not_found`. */
+  session?: IdentityAgentVerificationSessionEvidence;
+  /** Only with `include: ['trust']`. */
+  trust?: IdentityAgentTrustLayers;
+  /** Only with `include: ['agentHistory']`; null when the publisher is not known. */
+  agentHistory?: IdentityAgentHistorySummary | null;
+}
+
+/** `session` of `agents.verify` with `sessionToken`. */
+export interface IdentityAgentVerificationSessionEvidence {
+  status: IdentityAgentSessionLookupStatus | string;
+  binding?: IdentityAgentSessionBinding | string;
+}
+
+export interface IdentityAgentSessionOpenRequest {
+  /** The signature of the agent's login request (replay-protected), as for `verify`. */
+  agentProof: { httpSignature?: IdentityAgentHttpSignature };
+  surface: IdentityAgentSurface;
+  /** A mandate of catalog version 2 that allows `auth.login`. */
+  mandateId: string;
+  /** Your customer id; must match the mandate's subject. Stored only as a keyed hash. */
+  subjectRef: string;
+  /** 8-128 of `A-Z a-z 0-9 . _ : -`. The same key returns the same session (without the token). */
+  idempotencyKey: string;
+  /** Session lifetime in seconds, 60-86400 (default 900); never past the mandate's validity. */
+  ttlSeconds?: number;
+  /** Idle timeout in seconds, 60-3600; renewed on every valid use. */
+  idleTimeoutSeconds?: number;
+  context?: { toolName?: string };
+}
+
+/**
+ * `session` of `agents.openSession`. Let the agent in only when `opened` is true. `token` is a secret returned once
+ * (`tokenReturned: true`); a replay of the same `idempotencyKey` has no `token` (`tokenReturned: false`).
+ */
+export type IdentityAgentSessionOpenSummary =
+  | {
+    opened: true;
+    id: string;
+    mandateId: string;
+    token?: string;
+    tokenReturned: boolean;
+    expiresAt: string;
+    idleExpiresAt: string | null;
+  }
+  | { opened: false; reason: IdentityAgentConsumptionSkipReason | IdentityAgentMandateReasonCode | string };
+
+/** Answer of `agents.openSession`: the verification evidence plus `session`. */
+export interface IdentityAgentSessionOpening extends Omit<IdentityAgentVerification, 'session'> {
+  session: IdentityAgentSessionOpenSummary;
+}
+
+/** Answer of `agents.introspectSession`. With `status: 'not_found'` only `status` is present. */
+export interface IdentityAgentSessionIntrospection {
+  session: {
+    status: IdentityAgentSessionLookupStatus | string;
+    id?: string;
+    mandateId?: string;
+    expiresAt?: string;
+    idleExpiresAt?: string | null;
+    endReason?: IdentityAgentSessionEndReason | string;
+    /** Only when `agentProof` was sent and the session was found. */
+    binding?: IdentityAgentSessionBinding | string;
+  };
+  recommendation?: IdentityAgentRecommendation;
+  checkedAt: string;
+}
+
+/** An agent session as listed and returned by refresh / end. Never carries the token. */
+export interface IdentityAgentSession {
+  id: string;
+  mandateId: string;
+  status: IdentityAgentSessionStatus | string;
+  endReason: IdentityAgentSessionEndReason | string | null;
+  agent: { issuerId: string; keyId: string | null };
+  createdAt: string;
+  expiresAt: string;
+  idleExpiresAt: string | null;
+  lastSeenAt: string | null;
+  endedAt: string | null;
+  endedBy: string | null;
+  /** The opening verification (`agv_…`). */
+  verificationId: string;
+  subjectErased: boolean;
+}
+
+/** Answer of `agents.refreshSession`. `refreshed: false` is an answer, not an error. */
+export interface IdentityAgentSessionRefresh {
+  refreshed: boolean;
+  replayed: boolean;
+  /** `session_not_active` or a mandate reason. */
+  reason?: string;
+  session: IdentityAgentSession;
+}
+
+/** Answer of `agents.endSession`. `ended: false` when the session was already over. */
+export interface IdentityAgentSessionEnd {
+  ended: boolean;
+  session: IdentityAgentSession;
 }
 
 /** Answer of `commitReservation` / `releaseReservation`. `applied: false` is an answer, not an error. */
@@ -9187,7 +9617,7 @@ export interface IdentityAgentReservationStep {
   applied: boolean;
   replayed: boolean;
   reservationStatus: IdentityAgentReservationStatus | string;
-  releaseReason?: 'requested' | 'expired' | 'subject_erased' | string;
+  releaseReason?: IdentityAgentReservationReleaseReason | string;
   status: IdentityAgentMandateStatus | string;
   /** Minor-unit integer strings. */
   consumedTotal: string;
@@ -9199,6 +9629,8 @@ export interface IdentityAgentReservationStep {
   userConfirmed: boolean;
   /** With `outcome: 'confirmation_invalid'`: why the confirmation was not accepted. */
   confirmationReason?: IdentityAgentConfirmationReasonCode | string;
+  /** A delegated mandate's refusal: the mandate that refused (itself or an ancestor; id only). */
+  refusedByMandateId?: string;
 }
 
 /** One hold of `agentMandates.listReservations`. */
@@ -9206,7 +9638,7 @@ export interface IdentityAgentMandateReservationItem {
   id: string;
   /** An open hold past its expiry reads `expired`. */
   status: IdentityAgentReservationStatus | string;
-  releaseReason: 'requested' | 'expired' | 'subject_erased' | string | null;
+  releaseReason: IdentityAgentReservationReleaseReason | string | null;
   action: string | null;
   toolName: string | null;
   /** Minor-unit integer string; null for an action without an amount. */
@@ -9218,6 +9650,8 @@ export interface IdentityAgentMandateReservationItem {
   expiresAt: string;
   committedAt: string | null;
   releasedAt: string | null;
+  /** Only on an ancestor's mirror row: the delegated mandate the use came from (not committed or released directly). */
+  delegatedFromMandateId?: string;
 }
 
 /** The durable record of one agent verification. No signature headers, customer references or digests of them. */
@@ -9258,6 +9692,8 @@ export interface IdentityAgentVerificationRecord {
     wouldDecideReasonCodes: string[] | null;
   } | null;
   subjectErased: boolean;
+  /** The agent session of this verification (opening or a call with `sessionToken`); null otherwise. */
+  sessionId?: string | null;
 }
 
 export interface IdentityAgentVerificationFilters {
@@ -9268,6 +9704,8 @@ export interface IdentityAgentVerificationFilters {
   mandateId?: string;
   action?: string;
   recommendation?: IdentityAgentRecommendationDecision;
+  /** An agent session id: its opening verification and every verification made with it. */
+  sessionId?: string;
   /** ISO 8601 or `Date`, inclusive. */
   createdFrom?: string | Date;
   createdTo?: string | Date;
@@ -9287,6 +9725,56 @@ export interface IdentityAgentPolicy {
   history: IdentityAgentPolicyEntry[];
 }
 
+/** One change of the emergency stop. */
+export interface IdentityAgentEmergencyStopChange {
+  suspended: boolean;
+  version: number;
+  changedBy: string;
+  changedAt: string;
+  reason: string | null;
+}
+
+/** The emergency stop of your account. Never changed: `suspended: false`, the other members null, `history` empty. */
+export interface IdentityAgentEmergencyStop {
+  suspended: boolean;
+  version: number | null;
+  changedBy: string | null;
+  changedAt: string | null;
+  reason: string | null;
+  /** Newest first. */
+  history: IdentityAgentEmergencyStopChange[];
+  /** Only in the answer of `setEmergencyStop`: false when it already was in that state. */
+  changed?: boolean;
+}
+
+export interface IdentityAgentEmergencyStopRequest {
+  suspended: boolean;
+  /** At most 256 characters; required when `suspended` is true. */
+  reason?: string;
+}
+
+export interface IdentityAgentEndpointDomain {
+  id: string;
+  /** Lower case `host[:port]`. */
+  domain: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface IdentityAgentPublisherDirectoryEntry {
+  directoryId: string;
+  displayName: string;
+  issuerId: string;
+  signatureAgent: string;
+  keyDirectoryUrl: string;
+  status: 'listed' | 'suspended' | string;
+  /** True when your account enabled it and the entry is listed. */
+  enabled: boolean;
+  /** The status of your account's publisher row, or null when never enabled. */
+  issuerStatus: string | null;
+  updatedAt: string;
+}
+
 /** `client.identity.agents`. */
 export class IdentityAgentsClient {
   constructor(api: ApiClient);
@@ -9301,6 +9789,14 @@ export class IdentityAgentsClient {
       idempotencyKey: string;
       /** The user's passkey assertion, when the hold asks for one and was not confirmed with `confirmReservation`. */
       confirmation?: IdentityAgentConfirmation;
+      /** Checked only when sent: must be the hold's currency (`currency_mismatch` otherwise; the hold stays open). */
+      currency?: string;
+      /** Checked only when sent: must be the hold's action (`action_mismatch`). */
+      action?: string;
+      /** Your recipient reference; hashed by the server and compared with the hold's (`recipient_mismatch`). Not stored. */
+      recipientRef?: string;
+      /** The `keyid` of the agent call that runs the tool; must be the key that signed the hold (`agent_key_mismatch`). */
+      agentKeyId?: string;
     },
   ): Promise<IdentityAgentReservationStep>;
   /** Gives a hold back; a confirmed hold is never given back. */
@@ -9315,14 +9811,59 @@ export class IdentityAgentsClient {
     reservationId: string,
     options: { confirmation: IdentityAgentConfirmation; idempotencyKey: string },
   ): Promise<IdentityAgentReservationStep>;
-  /** A single-use challenge bound to this open hold. 404 `reservation_not_found`, 409 `reservation_not_open`. */
-  createReservationConfirmationChallenge(reservationId: string): Promise<IdentityAgentConfirmationChallenge>;
+  /**
+   * A single-use challenge bound to this open hold, with `serverNonce`, `contextDigest`, `context` and `statement`.
+   * Show `statement` exactly as returned before the passkey prompt. `recipientDisplay` (masked, at most 6 digits) is
+   * refused before sending otherwise. 404 `reservation_not_found`, 409 `reservation_not_open`.
+   */
+  createReservationConfirmationChallenge(
+    reservationId: string,
+    options?: IdentityAgentReservationChallengeOptions,
+  ): Promise<IdentityAgentConfirmationChallenge>;
+  /**
+   * The transaction receipt of a committed hold. 404 `identity.agent_mandate.reservation_not_found`, or
+   * `identity.agent_mandate.receipt_not_found` when the hold has no receipt (not committed).
+   */
+  getReservationReceipt(reservationId: string): Promise<IdentityAgentReservationReceipt>;
   /** The durable record of your agent verifications, newest first. */
   listVerifications(filters?: IdentityAgentVerificationFilters): Promise<ProductPage<IdentityAgentVerificationRecord>>;
   /** Not found throws `ApiError` 404 `identity.agent_verification.not_found`. */
   getVerification(verificationId: string): Promise<IdentityAgentVerificationRecord>;
   /** The agent policy chosen in the panel. Read only. */
   getPolicy(): Promise<IdentityAgentPolicy>;
+  /**
+   * Opens an agent session (the agent logs in with the user's mandate). Gate on `session.opened === true`. The token
+   * is a secret returned once: keep it server-side, never log it or put it in a URL.
+   */
+  openSession(request: IdentityAgentSessionOpenRequest): Promise<IdentityAgentSessionOpening>;
+  /** Is the session still valid (and, with `agentProof`, was it opened by this agent)? An unknown token answers `not_found`. */
+  introspectSession(request: {
+    sessionToken: string;
+    agentProof?: { httpSignature?: IdentityAgentHttpSignature };
+  }): Promise<IdentityAgentSessionIntrospection>;
+  /** Extends an active session; the token does not change. Not found throws `ApiError` 404 `identity.agent_session.not_found`. */
+  refreshSession(sessionId: string, options: { idempotencyKey: string; ttlSeconds?: number }): Promise<IdentityAgentSessionRefresh>;
+  /** Ends a session at once (idempotent). Not found throws `ApiError` 404 `identity.agent_session.not_found`. */
+  endSession(sessionId: string, options?: { endReason?: IdentityAgentSessionRequestedEndReason }): Promise<IdentityAgentSessionEnd>;
+  /** The agent emergency stop of your account. */
+  getEmergencyStop(): Promise<IdentityAgentEmergencyStop>;
+  /**
+   * Turns the emergency stop on (`reason` required) or off. While on: no agent debit, hold, confirmation, commit,
+   * session open or refresh (`agent_operations_suspended`); verify, ending sessions, revoking and releasing still work.
+   */
+  setEmergencyStop(request: IdentityAgentEmergencyStopRequest): Promise<IdentityAgentEmergencyStop>;
+  /** Facts about one registered publisher, not a score. 404 `identity.agent_history.issuer_not_found`. */
+  getIssuerHistory(issuerId: string, options?: { keyId?: string }): Promise<IdentityAgentIssuerHistory>;
+  listEndpointDomains(): Promise<{ items: IdentityAgentEndpointDomain[]; maxItems: number }>;
+  /** `added: false` when already registered; 409 `identity.agent_endpoint_domain.limit_reached` past 50. */
+  addEndpointDomain(request: { domain: string }): Promise<{ added: boolean; domain: IdentityAgentEndpointDomain }>;
+  /** 404 `identity.agent_endpoint_domain.not_found`. */
+  removeEndpointDomain(domainId: string): Promise<{ removed: true; domain: IdentityAgentEndpointDomain }>;
+  listPublisherDirectory(): Promise<{ items: IdentityAgentPublisherDirectoryEntry[] }>;
+  /** 404 `…not_found`, 409 `…entry_suspended` / `…issuer_conflict` (`identity.agent_publisher_directory.*`). */
+  enablePublisherDirectoryEntry(directoryId: string): Promise<{ changed: boolean; entry: IdentityAgentPublisherDirectoryEntry }>;
+  /** 404 `identity.agent_publisher_directory.not_enabled`. */
+  disablePublisherDirectoryEntry(directoryId: string): Promise<{ changed: boolean; directoryId: string }>;
 }
 
 export interface IdentityAgentMandateActionRule {
@@ -9349,6 +9890,14 @@ export interface IdentityAgentMandateActionRule {
   };
   /** The evidence asks for user confirmation for this action. */
   requiresConfirmation?: boolean;
+  /** The agent's signature must cover the request body for this action (overrides `integrity.requireBodyBound`). */
+  requireBodyBound?: boolean;
+}
+
+/** `integrity` of a mandate. */
+export interface IdentityAgentMandateIntegrity {
+  /** True: no debit and no hold for an agent call whose signature does not cover the request body (`body_not_bound`). */
+  requireBodyBound: boolean;
 }
 
 export interface IdentityAgentMandateVelocityRule {
@@ -9362,9 +9911,14 @@ export interface IdentityAgentMandateVelocityRule {
 export interface IdentityAgentMandateCreateRequest {
   /** Only your own customer id; stored as a keyed hash. */
   subject: { type: 'account'; id: string };
-  agent: { issuerId: string; actorId?: string };
-  /** Minor-unit integer strings; `perTransactionMax` ≤ `totalMax`. `maxCount` 1-1,000,000. */
-  limits: { perTransactionMax: string; totalMax: string; currency: string; maxCount?: number };
+  /** The publisher's agent. `actorId` is not accepted: a mandate is granted to the publisher's agent. */
+  agent: { issuerId: string };
+  /**
+   * Minor-unit integer strings; `perTransactionMax` ≤ `totalMax`; the three money members go together. They (or
+   * `limits`) may be left out only when `actions` lists catalog actions that carry no amount (a no-money mandate).
+   * `maxCount` 1-1,000,000.
+   */
+  limits?: { perTransactionMax?: string; totalMax?: string; currency?: string; maxCount?: number };
   scope?: { productContexts?: IdentityAgentProductContext[]; recipientRefs?: string[] };
   /** ISO 8601; default now. */
   validFrom?: string | Date;
@@ -9380,8 +9934,77 @@ export interface IdentityAgentMandateCreateRequest {
   velocity?: IdentityAgentMandateVelocityRule[];
   /** Minor-unit integer string (`"0"` allowed): above it the evidence asks for user confirmation. */
   confirmationAbove?: string;
+  /** Without it the mandate asks for nothing (an action can still ask with `requireBodyBound`). */
+  integrity?: IdentityAgentMandateIntegrity;
+  /** Lets the mandate's agent delegate (`createDelegation`). `maxDepth` 1-3 with `allowed: true`, none with `false`. */
+  delegation?: IdentityAgentMandateDelegation;
   /** The user's passkey assertion for a challenge of `createConfirmationChallenge` made with the same body. */
   confirmation?: IdentityAgentConfirmation;
+}
+
+export interface IdentityAgentMandateDelegation {
+  allowed: boolean;
+  /** 1-3: the deepest the chain may go (the root is depth 0). */
+  maxDepth?: number;
+}
+
+/** Body of `agentMandates.createDelegation`: the create body without `confirmation`, plus the delegating agent's proof. */
+export interface IdentityAgentDelegationRequest extends Omit<IdentityAgentMandateCreateRequest, 'confirmation'> {
+  /** The delegating agent's HTTP message signature (it must be the parent's publisher). */
+  agentProof: { httpSignature: IdentityAgentHttpSignature };
+  /** 8-128 of `A-Z a-z 0-9 . _ : -`. The same key and body return the first delegated mandate (`replayed: true`). */
+  idempotencyKey: string;
+}
+
+/** One link of `agentMandates.getChain`. */
+export interface IdentityAgentMandateChainLink {
+  id: string;
+  depth: number;
+  status: IdentityAgentMandateStatus | string;
+  agentIssuerId: string;
+  delegatedByIssuerId: string | null;
+  validUntil: string;
+}
+
+export interface IdentityAgentMandateChain {
+  mandateId: string;
+  depth: number;
+  /** Root first. */
+  ancestors: IdentityAgentMandateChainLink[];
+  /** The direct delegated mandates. */
+  children: IdentityAgentMandateChainLink[];
+  childrenHasMore: boolean;
+}
+
+export interface IdentityAgentRevokeAllRequest {
+  /** Exactly one of `subjectRef` (your customer id; hashed, never stored) and `issuerId`. */
+  subjectRef?: string;
+  issuerId?: string;
+  reason?: string;
+}
+
+export interface IdentityAgentMandateSearchRequest {
+  /** Required: your customer id. Sent in the body, never in a URL; not stored by Lunixi. */
+  subjectRef: string;
+  status?: IdentityAgentMandateStatus;
+  /** Only the mandates granted to this agent publisher. */
+  issuerId?: string;
+  /** 1-100. */
+  limit?: number;
+  /** `nextCursor` of the previous page, with the same request. */
+  cursor?: string;
+}
+
+/** Answer of `agentMandates.revokeAll`. Call again with the same request while `hasMore` is true. */
+export interface IdentityAgentRevokeAllResult {
+  selector: 'subject' | 'issuer';
+  mandatesRevoked: number;
+  alreadyRevoked: number;
+  reservationsReleased: number;
+  sessionsEnded: number;
+  processed: number;
+  hasMore: boolean;
+  batchLimit: number;
 }
 
 export interface IdentityAgentMandate {
@@ -9391,8 +10014,10 @@ export interface IdentityAgentMandate {
   subject: { type: string; hash: string | null };
   /** Only when the customer's data was erased. */
   subjectErasedAt?: string;
+  /** `actorId` may be present (non-null) on mandates created before `agent.actorId` was removed from creation. */
   agent: { issuerId: string; actorId: string | null };
-  limits: { perTransactionMax: string; totalMax: string; currency: string; maxCount: number | null };
+  /** The money members are null for a no-money mandate (every use with an amount is refused, `amount_not_allowed`). */
+  limits: { perTransactionMax: string | null; totalMax: string | null; currency: string | null; maxCount: number | null };
   scope: { productContexts: string[] | null; recipientHashes: string[] | null };
   usage: { consumedTotal: string; consumedCount: number; remainingTotal: string };
   validFrom: string;
@@ -9418,6 +10043,17 @@ export interface IdentityAgentMandate {
   actionCatalogVersion?: number;
   /** Per action code: `{ consumedTotal, consumedCount }`. */
   actionUsage?: Record<string, { consumedTotal: string; consumedCount: number }>;
+  /** Only when the mandate was created with `integrity`. */
+  integrity?: IdentityAgentMandateIntegrity;
+  /** Only when the mandate was created with `delegation`. */
+  delegation?: IdentityAgentMandateDelegation;
+  /** Only on a delegated mandate (depth > 0). */
+  parentMandateId?: string;
+  rootMandateId?: string;
+  depth?: number;
+  delegatedByIssuerId?: string;
+  /** Only in the answer of `createDelegation`. */
+  replayed?: boolean;
 }
 
 /** `client.identity.agentMandates`. A missing (or another merchant's) mandate throws `ApiError` `identity.agent_mandate.not_found`. */
@@ -9429,14 +10065,28 @@ export class IdentityAgentMandatesClient {
   createConfirmationChallenge(createRequest: IdentityAgentMandateCreateRequest): Promise<IdentityAgentConfirmationChallenge>;
   get(mandateId: string): Promise<IdentityAgentMandate>;
   /** Newest first; keyset cursor. */
-  list(filters?: { limit?: number; cursor?: string; status?: IdentityAgentMandateStatus }): Promise<ProductPage<IdentityAgentMandate>>;
-  iterate(filters?: { limit?: number; cursor?: string; status?: IdentityAgentMandateStatus }): AsyncGenerator<IdentityAgentMandate, void, unknown>;
+  list(filters?: { limit?: number; cursor?: string; status?: IdentityAgentMandateStatus; parentMandateId?: string }): Promise<ProductPage<IdentityAgentMandate>>;
+  iterate(filters?: { limit?: number; cursor?: string; status?: IdentityAgentMandateStatus; parentMandateId?: string }): AsyncGenerator<IdentityAgentMandate, void, unknown>;
+  /** Every mandate of one customer (delegated mandates of the same customer included), newest first; keyset cursor. */
+  search(request: IdentityAgentMandateSearchRequest): Promise<ProductPage<IdentityAgentMandate>>;
+  /** Also releases the mandate's open holds and revokes its delegated mandates. */
   revoke(mandateId: string, options?: { reason?: string }): Promise<IdentityAgentMandate>;
+  /** Every mandate of one customer or one publisher; at most 500 per call (repeat while `hasMore`). */
+  revokeAll(request: IdentityAgentRevokeAllRequest): Promise<IdentityAgentRevokeAllResult>;
+  /** A delegated mandate. A broken rule throws `ApiError` 400 `identity.agent_mandate.delegation_refused` (`details.field`, `details.reason`). */
+  createDelegation(mandateId: string, request: IdentityAgentDelegationRequest): Promise<IdentityAgentMandate>;
+  /** Ancestors (root first) and direct delegated mandates. */
+  getChain(mandateId: string): Promise<IdentityAgentMandateChain>;
   /** The holds of a mandate, newest first. */
   listReservations(
     mandateId: string,
     filters?: { limit?: number; cursor?: string; status?: 'reserved' | 'committed' | 'released' | 'expired' },
   ): Promise<ProductPage<IdentityAgentMandateReservationItem>>;
+  /** The agent sessions of a mandate, newest first (never the token). */
+  listSessions(
+    mandateId: string,
+    filters?: { limit?: number; cursor?: string; status?: IdentityAgentSessionStatus },
+  ): Promise<ProductPage<IdentityAgentSession>>;
 }
 
 /** A public JWK. Private members are refused. */
@@ -9518,7 +10168,16 @@ export const AgentGuardDecision: {
 export interface AgentProof {
   transport: 'http' | 'stdio';
   httpSignature: IdentityAgentHttpSignature | null;
+  /**
+   * The raw request body the body digest was computed over (`streamableHttpProofExtractor({ rawBody })` returns it).
+   * `createAgentGate` parses the signed tool arguments from it when the answer says `bodyBound: true`. Never sent
+   * or logged.
+   */
+  rawBody?: string | Uint8Array | ArrayBuffer | ArrayBufferView | null;
 }
+
+/** Whether the arguments the tool receives are the ones in the body the agent signed. */
+export type AgentArgumentsBodyCheck = 'matched' | 'mismatch' | 'not_available';
 
 export interface AgentGuardMandate {
   mandateId?: string;
@@ -9730,6 +10389,17 @@ export interface AgentPolicyContext {
   readonly proofPresented: boolean;
   /** The server's recommendation (only when you chose an agent policy in the panel), else null. Read only; the ready policies do not use it. */
   readonly recommendation: Readonly<IdentityAgentRecommendation> | null;
+  /**
+   * Only with the gate's `session` option: the session evidence of this call (`{ status, binding }`) when a token was
+   * sent, else null. A call reaches the policy only with an active, matched session.
+   */
+  readonly session?: Readonly<IdentityAgentVerificationSessionEvidence> | null;
+  /** `matched` or `not_available` (a mismatch is refused before the policy runs). */
+  readonly argumentsBodyCheck: AgentArgumentsBodyCheck;
+  /** Only with the gate's `include: ['trust']`: the trust layers of the verify answer, else null. Verified is not the same as trusted. */
+  readonly trust?: IdentityAgentTrustLayers | null;
+  /** Only with the gate's `include: ['agentHistory']`: facts about the publisher at your account (not a score), else null. */
+  readonly agentHistory?: IdentityAgentHistorySummary | null;
 }
 
 /** What `onConfirmationRequired` sees: the policy context, the decision and the hold to confirm. */
@@ -9737,6 +10407,16 @@ export interface AgentConfirmationContext extends AgentPolicyContext {
   readonly decision: AgentGuardDecisionValue;
   /** The hold the user confirms: ask `identity.agents.createReservationConfirmationChallenge(reservationId)`. */
   readonly reservationId: string;
+  /**
+   * Only with the gate's `confirmationChallenge` option: the challenge the gate fetched and checked
+   * (`verifyConfirmationChallenge`, context of this hold and call). Pass `challenge.challenge` to the passkey prompt.
+   */
+  readonly challenge?: Readonly<IdentityAgentConfirmationChallenge>;
+  /**
+   * Only with the gate's `confirmationChallenge` option: show it to the user exactly as returned BEFORE the passkey
+   * prompt (null when the answer had none).
+   */
+  readonly statement?: Readonly<IdentityAgentConfirmationStatement> | null;
 }
 
 export type AgentGuardPolicy = (ctx: AgentPolicyContext) => AgentGuardDecisionValue | Promise<AgentGuardDecisionValue>;
@@ -9755,6 +10435,18 @@ export const AgentGuardReasonCode: {
   readonly ARGUMENTS_INVALID: 'arguments_invalid';
   readonly VERIFY_UNAVAILABLE: 'verify_unavailable';
   readonly VERIFY_REJECTED: 'verify_rejected';
+  readonly SESSION_MISSING: 'session_missing';
+  readonly SESSION_NOT_ACTIVE: 'session_not_active';
+  readonly SESSION_BINDING_MISMATCH: 'session_binding_mismatch';
+  readonly BODY_NOT_BOUND: 'body_not_bound';
+  readonly ARGUMENTS_BODY_MISMATCH: 'arguments_body_mismatch';
+  readonly CONFIRMATION_CHALLENGE_MISMATCH: 'confirmation_challenge_mismatch';
+  /** The server says your emergency stop is on: refused before any policy (never failed open). */
+  readonly AGENT_OPERATIONS_SUSPENDED: 'agent_operations_suspended';
+  /** The publisher of the mandate (or of an ancestor) is inactive at your account: refused before any policy. */
+  readonly ISSUER_INACTIVE: 'issuer_inactive';
+  /** An ancestor of a delegated mandate is not active: refused before any policy. */
+  readonly PARENT_NOT_ACTIVE: 'parent_not_active';
 };
 
 export function strictAgentPolicy(ctx: AgentPolicyContext): AgentGuardDecisionValue;
@@ -9803,6 +10495,15 @@ export interface AgentGuardAuditRecord {
   readonly replayed?: boolean;
   readonly reservationHeld?: boolean;
   readonly argumentField?: string;
+  /** `decision`, only with the `session` option: never the token. */
+  readonly session?: AgentGateSessionState;
+  /** `decision`: whether the arguments are the signed ones (never the body or the arguments). */
+  readonly argumentsBodyCheck?: AgentArgumentsBodyCheck;
+  /** `decision`, only with the `include` option and when the answer had history: counts only (no publisher id, no timestamps). */
+  readonly agentHistory?: {
+    readonly last24h?: { readonly verifications?: number; readonly failedProofs?: number };
+    readonly last30d?: { readonly verifications?: number; readonly failedProofs?: number };
+  };
   /** `released` / `release_failed`. */
   readonly cause?: 'denied' | 'confirmation_missing' | 'tool_failed' | 'abandoned';
   /** `confirm_failed` / `commit_failed` with outcome `confirmation_invalid`: why the confirmation was not accepted. */
@@ -9841,6 +10542,44 @@ export interface AgentGateOptions<Args = any, Ctx = any> {
   commitAttempts?: number;
   /** 0-5000, default 200 (multiplied by the attempt number). */
   commitRetryDelayMs?: number;
+  /**
+   * Agent sessions: `token` returns the session token the agent presented (`ags_…`); it is sent as `sessionToken` in
+   * the same verify call. A session that is not active (`session_not_active`) or was not opened by the agent that
+   * signed the call (`session_binding_mismatch`) is refused before the policy runs and nothing is held; with
+   * `required: true` a call without a token is refused before verifying (`session_missing`). With a token in play
+   * `failOpenFor` does not apply. Without this option the gate behaves as before.
+   */
+  session?: {
+    token(callContext: Ctx, args: Args): string | null | undefined | Promise<string | null | undefined>;
+    required?: boolean;
+  };
+  /**
+   * `true`: a call whose verify answer does not say `bodyBound: true` is refused before the policy runs
+   * (`body_not_bound`; the hold is released). `'auto'`: the same under the `strict` preset for a money movement or a
+   * commitment. `false` or not given: no such check (as before).
+   */
+  requireBodyBound?: boolean | 'auto';
+  /**
+   * The gate fetches the hold's challenge (with `recipientDisplay` when the function returns one), checks it and
+   * passes it to `onConfirmationRequired` as `ctx.challenge` and `ctx.statement`. A challenge that cannot be fetched
+   * refuses the call (`confirmation_unsettled`), one that does not match the call refuses it
+   * (`confirmation_challenge_mismatch`). Not given: the hook fetches the challenge itself (as before).
+   */
+  confirmationChallenge?: true | {
+    recipientDisplay?(callContext: Ctx, args: Args): string | null | undefined | Promise<string | null | undefined>;
+  };
+  /**
+   * Sent as `include` in the verify call: the policy context then carries `trust` / `agentHistory` (null when the
+   * answer has none) and the decision event the history counts. Distinct values, at least one. Not given: as before.
+   */
+  include?: ReadonlyArray<IdentityAgentVerifyInclude>;
+}
+
+/** The session state of one call (never the token). */
+export interface AgentGateSessionState {
+  readonly presented: boolean;
+  readonly status: IdentityAgentSessionLookupStatus | string | null;
+  readonly binding: IdentityAgentSessionBinding | string | null;
 }
 
 export interface AgentGateCommitResult {
@@ -9874,6 +10613,10 @@ export interface AgentGateHandle {
   readonly reservation: AgentGuardReservation;
   readonly keys: AgentGuardCallKeys | null;
   readonly argumentError: { readonly field: string } | null;
+  /** `mismatch` refuses the call (`arguments_body_mismatch`); `not_available` when there was no signed body to compare. */
+  readonly argumentsBodyCheck: AgentArgumentsBodyCheck;
+  /** Only with the `session` option. */
+  readonly session?: AgentGateSessionState | null;
   /** Only for an allowed call; never throws for an API failure. */
   commit(): Promise<AgentGateCommitResult>;
   /** Never throws for an API failure; the hold expires by itself. */
@@ -9895,6 +10638,18 @@ export interface AgentToolGuardContext {
   readonly call: AgentToolCall;
   readonly reasonCodes: readonly string[];
   readonly confirmed: boolean;
+  /**
+   * The hold this call commits after your handler succeeded, or null when nothing is held (no mandate, failed open).
+   * Keep it with your own record of the operation: `identity.agents.getReservationReceipt(reservationId)` returns the
+   * signed receipt once the hold is committed.
+   */
+  readonly reservationId: string | null;
+  /** The verify answer's id (`agv_…`), or null when the call failed open. */
+  readonly verificationId: string | null;
+  /** The mandate the mapping named for this call, or null. */
+  readonly mandateId: string | null;
+  /** Only with the `session` option: `{ presented, status, binding }` (never the token); null otherwise. */
+  readonly session: AgentGateSessionState | null;
 }
 
 export interface GuardAgentToolOptions<Args = any, Ctx = any, Rejected = never> extends AgentGateOptions<Args, Ctx> {
@@ -9962,6 +10717,16 @@ export interface AgentMcpGateConfig {
   forwardResponseHeaders?: string[];
   timeouts?: Partial<Record<'headersMs' | 'requestMs' | 'keepAliveMs' | 'upstreamHeadersMs' | 'toolCallMs' | 'verifyMs' | 'shutdownMs', number>>;
   limits?: Partial<Record<'maxBodyBytes' | 'maxHeaderBytes' | 'maxResultBytes', number>>;
+  /**
+   * Agent sessions: the token is read from `header` (default `lunixi-agent-session`) and sent with the verification of
+   * the call. Never logged, never forwarded to the upstream. `required` default false.
+   */
+  session?: { header?: string; required?: boolean };
+  /**
+   * `true`: refuse every tool call whose verification does not say `bodyBound: true`; `'auto'`: the same under the
+   * strict policy for money movements and commitments. Not given: as before.
+   */
+  requireBodyBound?: boolean | 'auto';
 }
 
 export interface AgentMcpGateRuntime {

@@ -65,7 +65,16 @@ function agentsOf(identity, label) {
   return agents;
 }
 
-/** What an `extractProof` function returned: `{ transport, httpSignature }`. */
+/** A raw request body: a string or bytes. */
+function isRawBody(value) {
+  return typeof value === 'string' || value instanceof Uint8Array || value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+}
+
+/**
+ * What an `extractProof` function returned: `{ transport, httpSignature,
+ * rawBody? }`. `rawBody` (a string or bytes) is kept only for an HTTP call
+ * with a signature.
+ */
 function checkProof(proof) {
   if (!proof || typeof proof !== 'object' || !['http', 'stdio'].includes(proof.transport)) {
     throw new ConfigurationError('extractProof must return { transport: "http" | "stdio", httpSignature }.');
@@ -77,7 +86,11 @@ function checkProof(proof) {
   if (proof.transport === 'stdio' && signature !== null) {
     throw new ConfigurationError('extractProof: a stdio call has no HTTP signature.');
   }
-  return { transport: proof.transport, httpSignature: signature };
+  const rawBody = proof.rawBody ?? null;
+  if (rawBody !== null && !isRawBody(rawBody)) {
+    throw new ConfigurationError('extractProof: rawBody must be the request body as a string or bytes.');
+  }
+  return { transport: proof.transport, httpSignature: signature, rawBody: signature === null ? null : rawBody };
 }
 
 /** A transient failure (network, timeout, 5xx, 429, a request still in progress): the call may be retried. */

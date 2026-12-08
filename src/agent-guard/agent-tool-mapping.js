@@ -2,7 +2,7 @@
 
 const { LunixiError, ConfigurationError } = require('../errors');
 const { minor, decimalToMinor } = require('../money');
-const { IDENTITY_AGENT_ACTION_NATURES, IDENTITY_AGENT_PRODUCT_CONTEXTS } = require('../identity/identity-values');
+const { IDENTITY_AGENT_PRODUCT_CONTEXTS } = require('../identity/identity-values');
 
 /**
  * Tool mappings: a declarative description of one tool of your MCP server (or
@@ -29,7 +29,10 @@ const { IDENTITY_AGENT_ACTION_NATURES, IDENTITY_AGENT_PRODUCT_CONTEXTS } = requi
  * has are refused). A JSON number is never accepted as an amount.
  */
 
-const KINDS = IDENTITY_AGENT_ACTION_NATURES;
+// The four kinds the ready policies have tables for. The catalog nature `access`
+// (agent sessions, catalog version 2) is not a tool kind: sessions are opened and
+// checked with `identity.agents.*Session` and the gate's `session` option.
+const KINDS = Object.freeze(['money_movement', 'commitment', 'setting_change', 'data_read']);
 const AMOUNT_FORMATS = Object.freeze(['minor', 'decimal']);
 const TOOL_NAME = /^[A-Za-z0-9._:/-]{1,128}$/;
 const ACTION_CODE = /^(?:[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,63}|custom:[a-z0-9][a-z0-9._-]{0,63})$/;

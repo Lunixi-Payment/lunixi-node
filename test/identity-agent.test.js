@@ -188,7 +188,7 @@ test('agentMandates.create sends the mandate with string limits', async () => {
   const { identity, calls } = makeClient(() => jsonResponse(200, { success: true, code: 'identity.agent_mandate.created', data: MANDATE }));
   const mandate = await identity.agentMandates.create({
     subject: { type: 'account', id: 'customer-test-42' },
-    agent: { issuerId: 'agent.example', actorId: 'assistant-01' },
+    agent: { issuerId: 'agent.example' },
     limits: { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY', maxCount: 10 },
     scope: { productContexts: ['direct_api'] },
     validUntil: new Date('2027-01-08T00:00:00Z'),
@@ -199,7 +199,26 @@ test('agentMandates.create sends the mandate with string limits', async () => {
   const body = bodyOf(calls[0]);
   assert.deepEqual(body.limits, { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY', maxCount: 10 });
   assert.equal(body.validUntil, '2027-01-08T00:00:00.000Z');
+  assert.deepEqual(body.agent, { issuerId: 'agent.example' });
   assert.equal(calls[0].headers['Idempotency-Key'], undefined);
+  assert.equal(mandate.agent.actorId, 'assistant-01', 'a mandate created earlier with an actor still reads it');
+});
+
+test('agentMandates.create and createConfirmationChallenge refuse agent.actorId, naming the field', async () => {
+  const { identity, calls } = makeClient();
+  const request = {
+    subject: { type: 'account', id: 'customer-test-42' },
+    agent: { issuerId: 'agent.example', actorId: 'assistant-secret-01' },
+    limits: { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY' },
+    validUntil: '2027-01-08T00:00:00Z',
+  };
+  const refused = (error) => error instanceof ConfigurationError
+    && error.message === "agent.actorId is not supported: a mandate is granted to the publisher's agent (agent.issuerId)."
+    && !error.message.includes('assistant-secret-01');
+  await assert.rejects(identity.agentMandates.create(request), refused);
+  await assert.rejects(identity.agentMandates.createConfirmationChallenge(request), refused);
+  await assert.rejects(identity.agentMandates.create({ ...request, agent: { issuerId: 'agent.example', actorId: null } }), refused);
+  assert.equal(calls.length, 0);
 });
 
 test('agentMandates.create refuses bad limits and fields before sending', async () => {
@@ -389,7 +408,7 @@ test('agents.commitReservation / releaseReservation refuse bad input before send
   await assert.rejects(identity.agents.commitReservation(RESERVATION_ID, { idempotencyKey: 'commit-test-0004', amount: 12500 }), /canonical string/);
   await assert.rejects(identity.agents.commitReservation(RESERVATION_ID, { idempotencyKey: 'commit-test-0005', amount: '0' }), /canonical string/);
   await assert.rejects(identity.agents.commitReservation(RESERVATION_ID, { idempotencyKey: 'commit-test-0006', argumentsDigest: 'md5:00' }), /argumentsDigest has an invalid format/);
-  await assert.rejects(identity.agents.commitReservation(RESERVATION_ID, { idempotencyKey: 'commit-test-0007', currency: 'TRY' }), /does not accept currency/);
+  await assert.rejects(identity.agents.commitReservation(RESERVATION_ID, { idempotencyKey: 'commit-test-0007', merchantId: 'm_1' }), /does not accept merchantId/);
   await assert.rejects(identity.agents.releaseReservation(RESERVATION_ID, { idempotencyKey: 'short' }), /idempotencyKey has an invalid format/);
   await assert.rejects(identity.agents.releaseReservation(RESERVATION_ID, { idempotencyKey: 'release-test-0002', amount: '1' }), /does not accept amount/);
   await assert.rejects(identity.agents.releaseReservation(42, { idempotencyKey: 'release-test-0003' }), /reservationId must be a UUID/);
@@ -486,16 +505,19 @@ test('agentMandates.create refuses bad actions, tools, audience, velocity and co
   assert.equal(calls.length, 0);
 });
 
-test('action catalog constants: version 1, 13 families, 70 codes, value lists', () => {
-  assert.equal(IDENTITY_AGENT_ACTION_CATALOG_VERSION, 1);
-  assert.equal(IDENTITY_AGENT_ACTION_FAMILIES.length, 13);
-  assert.equal(IDENTITY_AGENT_ACTIONS.length, 70);
-  assert.equal(new Set(IDENTITY_AGENT_ACTIONS).size, 70);
+test('action catalog constants: version 2, 14 families, 76 codes, value lists', () => {
+  assert.equal(IDENTITY_AGENT_ACTION_CATALOG_VERSION, 2);
+  assert.equal(IDENTITY_AGENT_ACTION_FAMILIES.length, 14);
+  assert.equal(IDENTITY_AGENT_ACTIONS.length, 76);
+  assert.equal(new Set(IDENTITY_AGENT_ACTIONS).size, 76);
   assert.equal(IDENTITY_AGENT_ACTION_FAMILIES[0], 'account');
+  assert.equal(IDENTITY_AGENT_ACTION_FAMILIES[13], 'auth');
   assert.equal(IDENTITY_AGENT_ACTIONS[0], 'account.balance_read');
   assert.equal(IDENTITY_AGENT_ACTIONS[69], 'support.document_request');
+  assert.deepEqual(IDENTITY_AGENT_ACTIONS.slice(70),
+    ['auth.login', 'auth.token_refresh', 'auth.logout', 'auth.signup', 'auth.password_reset', 'auth.session_list']);
   for (const code of IDENTITY_AGENT_ACTIONS) assert.ok(IDENTITY_AGENT_ACTION_FAMILIES.includes(code.split('.')[0]), code);
-  assert.deepEqual([...IDENTITY_AGENT_ACTION_NATURES], ['money_movement', 'commitment', 'setting_change', 'data_read']);
+  assert.deepEqual([...IDENTITY_AGENT_ACTION_NATURES], ['money_movement', 'commitment', 'setting_change', 'data_read', 'access']);
   assert.deepEqual([...IDENTITY_AGENT_ACTION_LIMIT_FORMS], ['amount', 'count', 'data_scope', 'allow_list']);
   assert.deepEqual([...IDENTITY_AGENT_ACTION_RISKS], ['low', 'medium', 'high']);
   assert.ok(Object.isFrozen(IDENTITY_AGENT_ACTIONS));

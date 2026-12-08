@@ -20,6 +20,7 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PATH = '/mcp';
 const DEFAULT_SUBJECT_HEADER = 'lunixi-subject-ref';
 const DEFAULT_MANDATE_HEADER = 'lunixi-mandate-id';
+const DEFAULT_SESSION_HEADER = 'lunixi-agent-session';
 const DEFAULT_FORWARDED_HOST_HEADER = 'x-forwarded-host';
 const DEFAULT_INHERIT_ENV = Object.freeze(['PATH', 'HOME', 'LANG', 'TZ', 'TMPDIR', 'SYSTEMROOT']);
 
@@ -42,7 +43,7 @@ const LIMITS = Object.freeze({
 const TOP_LEVEL_FIELDS = new Set([
   'listen', 'publicAuthority', 'trustedProxy', 'allowedOrigins', 'upstream', 'policy', 'failOpenFor',
   'reserveTtlSeconds', 'customer', 'requestId', 'tools', 'filterToolsList', 'forwardRequestHeaders',
-  'forwardResponseHeaders', 'timeouts', 'limits',
+  'forwardResponseHeaders', 'timeouts', 'limits', 'session', 'requireBodyBound',
 ]);
 const TOOL_FIELDS = new Set([
   'action', 'kind', 'amount', 'amountFormat', 'currency', 'recipientRef', 'accountRef', 'instrumentRef',
@@ -56,6 +57,8 @@ const ARGUMENT_PATH = /^[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*$/;
 const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
 const AUTHORITY = /^(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?$/;
 const ORIGIN = /^https?:\/\/[^/?#\s]+$/;
+// Headers an HTTP upstream always receives: the agent session header cannot be one of them.
+const UPSTREAM_REQUEST_HEADERS = new Set(['accept', 'content-type', 'last-event-id']);
 const HOP_BY_HOP = new Set(['host', 'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'upgrade', 'te', 'trailer', 'proxy-connection']);
 
 /** One or more problems in a configuration. `issues` lists `{ field, problem }`. */
@@ -144,6 +147,11 @@ function checkAgentMcpGateConfig(config) {
     }
   }
   const tools = checkTools(config.tools, customer, issue);
+  const session = checkSession(config.session, issue);
+  const requireBodyBound = checkRequireBodyBound(config.requireBodyBound, issue);
+  if (session && forwardRequestHeaders.includes(session.header)) {
+    issue('forwardRequestHeaders', `${session.header} is the agent session header: it is never forwarded to the upstream`);
+  }
 
   if (timeouts.headersMs > timeouts.requestMs) issue('timeouts.headersMs', 'must not be larger than timeouts.requestMs');
   const ttl = reserveTtlSeconds === undefined ? 300 : reserveTtlSeconds;
@@ -169,7 +177,53 @@ function checkAgentMcpGateConfig(config) {
     forwardResponseHeaders,
     timeouts,
     limits,
+    session,
+    // Only when configured, so that a configuration without it gives the same settings as before.
+    ...(requireBodyBound === undefined ? {} : { requireBodyBound }),
   });
+}
+
+/**
+ * `requireBodyBound`: true | false | "auto". `true` refuses every tool call
+ * whose verification does not say `bodyBound: true` (the agent's signature
+ * covers the request body, and the gate always sends the body digest);
+ * `"auto"` does so under the strict policy for money movements and
+ * commitments. Not given: as before.
+ */
+function checkRequireBodyBound(value, issue) {
+  if (value === undefined) return undefined;
+  if (value !== true && value !== false && value !== 'auto') {
+    issue('requireBodyBound', 'must be true, false or "auto"');
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * `session`: `{ header?: string (default lunixi-agent-session), required?: boolean (default false) }`.
+ * The token is read from that request header, sent as `sessionToken` with the
+ * verification of the call and never logged or forwarded to the upstream.
+ */
+function checkSession(value, issue) {
+  if (value === undefined) return null;
+  if (!isPlainObject(value)) {
+    issue('session', `must be an object: { "header": "${DEFAULT_SESSION_HEADER}", "required": true }`);
+    return null;
+  }
+  for (const key of ownKeys(value)) if (!['header', 'required'].includes(key)) issue(`session.${key}`, 'is not a known field');
+  const header = value.header === undefined ? DEFAULT_SESSION_HEADER : value.header;
+  let name = DEFAULT_SESSION_HEADER;
+  if (typeof header !== 'string' || !HEADER_NAME.test(header)) {
+    issue('session.header', 'must be a header name');
+  } else {
+    name = header.toLowerCase();
+    if (HOP_BY_HOP.has(name) || UPSTREAM_REQUEST_HEADERS.has(name) || name.startsWith('mcp-')) {
+      issue('session.header', 'cannot be a transport header (it would reach the upstream)');
+    }
+  }
+  const required = value.required === undefined ? false : value.required;
+  if (typeof required !== 'boolean') issue('session.required', 'must be true or false');
+  return Object.freeze({ header: name, required: required === true });
 }
 
 function checkListen(value, issue) {
@@ -651,6 +705,11 @@ function describeAgentMcpGate(settings, env = {}) {
   lines.push(`Hold lifetime:     ${settings.reserveTtlSeconds === undefined ? 'server default (300 s)' : `${settings.reserveTtlSeconds} s`}`);
   lines.push(`Request id:        ${settings.requestId ? settings.requestId.label : 'derived (session id + JSON-RPC id, or a fresh value per call)'}`);
   lines.push(`Filter tools/list: ${settings.filterToolsList ? 'yes' : 'no'}`);
+  lines.push(`Agent session:     ${settings.session ? `header ${settings.session.header} (${settings.session.required ? 'required' : 'checked when present'}; never logged or forwarded)` : 'not used'}`);
+  if (settings.requireBodyBound !== undefined) {
+    const bodyRule = { true: 'required for every tool', false: 'not required', auto: 'required for money movements and commitments under strict' };
+    lines.push(`Signed body:       ${bodyRule[String(settings.requireBodyBound)]}`);
+  }
   lines.push('');
   const rows = [['Tool', 'Action', 'Kind', 'Amount', 'Currency', 'References', 'Customer', 'Mandate', 'Without a mandate']];
   for (const tool of settings.tools.values()) {
@@ -684,4 +743,5 @@ module.exports = {
   isLoopbackHost,
   DEFAULT_SUBJECT_HEADER,
   DEFAULT_MANDATE_HEADER,
+  DEFAULT_SESSION_HEADER,
 };

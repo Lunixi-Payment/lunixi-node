@@ -85,7 +85,7 @@ function assertion(extra = {}) {
 
 const MANDATE_REQUEST = Object.freeze({
   subject: SUBJECT,
-  agent: { issuerId: 'agent.example', actorId: 'assistant-01' },
+  agent: { issuerId: 'agent.example' },
   limits: { perTransactionMax: '50000', totalMax: '200000', currency: 'TRY' },
   validUntil: '2027-01-08T00:00:00Z',
   confirmationAbove: '0',
@@ -121,7 +121,8 @@ test('value lists: members and order of the server lists', () => {
   assert.deepEqual([...IDENTITY_AGENT_RECOMMENDATION_DECISIONS], ['allow', 'deny', 'require_confirmation']);
   assert.deepEqual([...IDENTITY_AGENT_POLICY_PRESETS], ['strict', 'balanced', 'observe']);
   assert.deepEqual([...IDENTITY_AGENT_RECOMMENDATION_REASON_CODES],
-    ['agent_proof_failed', 'agent_proof_missing', 'mandate_not_provided', 'mandate_refused', 'confirmation_required']);
+    ['agent_proof_failed', 'agent_proof_missing', 'mandate_not_provided', 'mandate_refused', 'confirmation_required',
+      'session_not_active', 'session_binding_mismatch', 'body_not_bound', 'agent_operations_suspended']);
   assert.equal(IDENTITY_AGENT_CONFIRMATION_REASON_CODES.length, 17);
   assert.equal(IDENTITY_AGENT_CONFIRMATION_REASON_CODES[0], 'challenge_not_found');
   assert.equal(IDENTITY_AGENT_CONFIRMATION_REASON_CODES[16], 'sign_count_regressed');
@@ -129,11 +130,11 @@ test('value lists: members and order of the server lists', () => {
   assert.deepEqual([...IDENTITY_AGENT_CONFIRMATION_KEY_STATUSES], ['active', 'revoked']);
   assert.deepEqual([...IDENTITY_AGENT_CONTENT_DIGEST_ALGORITHMS], ['sha-256', 'sha-512']);
   assert.equal(IDENTITY_AGENT_CONTENT_DIGEST_REASON_CODES.length, 7);
-  assert.deepEqual(IDENTITY_AGENT_RESERVATION_OUTCOMES.slice(-3), ['confirmation_required', 'confirmation_invalid', 'confirmed']);
+  assert.deepEqual(IDENTITY_AGENT_RESERVATION_OUTCOMES.slice(-10, -7), ['confirmation_required', 'confirmation_invalid', 'confirmed']);
   assert.deepEqual([...IDENTITY_AGENT_RESERVATION_CONFIRM_FIELDS], ['confirmation', 'idempotencyKey']);
   assert.deepEqual(IDENTITY_ROUTES.confirmAgentReservation.required, ['confirmation', 'idempotencyKey']);
-  assert.equal(IDENTITY_AGENT_MANDATE_REASON_CODES.at(-1), 'confirmation_required');
-  assert.equal(IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS.at(-1), 'confirmation');
+  assert.equal(IDENTITY_AGENT_MANDATE_REASON_CODES.at(-6), 'confirmation_required');
+  assert.ok(IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS.includes('confirmation'));
   assert.equal(IDENTITY_AGENT_MANDATE_CREATE_FIELDS.at(-1), 'confirmation');
   assert.equal(IdentityAgentErrorCode.MANDATE_CONFIRMATION_INVALID, 'identity.agent_mandate.confirmation_invalid');
   assert.equal(IdentityAgentErrorCode.CONFIRMATION_KEY_NOT_FOUND, 'identity.agent_confirmation_key.not_found');
