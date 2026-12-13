@@ -8,6 +8,20 @@ const {
   WalletClient,
   WALLET_ROUTES,
   WalletQrType,
+  WalletFeeOperationType,
+  WalletOperationType,
+  WalletFeeResultKind,
+  WalletFeeReason,
+  WalletFeeRail,
+  WalletFeeSpendRegion,
+  WalletFeeCardEntryMode,
+  WalletInitiationChannel,
+  WalletFeeAllowancePeriod,
+  WalletFeeErrorCode,
+  isWalletFeeRequoteRequired,
+  WalletCardFeeStatus,
+  WALLET_BULK_INSUFFICIENT_FUNDS_DETAIL_FIELDS,
+  walletFeeRefundMovement,
   ConfigurationError,
   ApiError,
 } = require('../src');
@@ -314,5 +328,106 @@ test('gateway errors surface as ApiError with the wallet code', async () => {
   await assert.rejects(
     () => client.wallet.transfers.initiateW2Iban(IBAN, 'k1'),
     (error) => error instanceof ApiError && error.statusCode === 403 && error.code === 'WALLET_INSUFFICIENT_SCOPE' && error.requestId === 'r-9',
+  );
+});
+
+test('fee rules: the quote takes the customer and context, initiate takes the signed fee quote back', async () => {
+  const quote = {
+    feeAmount: '250', taxTotal: '0', totalCharge: '250', clamp: null,
+    appliedRuleKey: 'r-1', appliedRuleName: 'First 3 transfers free', resultKind: 'ALLOWANCE', tariffFee: '250',
+    feeQuoteToken: 'signed.quote', allowance: { unit: 'COUNT', period: 'MONTH', limit: '3', remaining: '2', partial: false },
+  };
+  const { client, calls } = makeClient(() => jsonResponse(200, successEnvelope(quote)));
+  const answer = await client.wallet.fees.quote({
+    programId: ID.program, operationType: WalletFeeOperationType.W2IBAN_WITHDRAW, currency: 'TRY', amount: '50000',
+    endUserId: ID.endUser, rail: WalletFeeRail.FAST, recipientType: 'PERSONAL', merchantEndUserId: ID.business,
+  });
+  assert.deepEqual(answer, quote);
+  await client.wallet.transfers.initiateW2Iban({ ...IBAN, feeQuoteToken: answer.feeQuoteToken }, 'w2iban-fee-1');
+  await client.wallet.transfers.initiateW2W({ ...W2W, feeQuoteToken: 'signed.quote' }, 'w2w-fee-1');
+  await client.wallet.withdrawals.initiate({ ...IBAN, feeQuoteToken: 'signed.quote' }, 'wd-fee-1');
+  const bodies = calls.filter((call) => call.body).map((call) => JSON.parse(call.body));
+  assert.equal(bodies[0].endUserId, ID.endUser);
+  assert.equal(bodies[0].rail, 'FAST');
+  for (const body of bodies.slice(1)) assert.equal(body.feeQuoteToken, 'signed.quote');
+});
+
+test('fee rules: a card spending quote carries the merchant code, spend region and card entry mode', async () => {
+  const { client, calls } = makeClient(() => jsonResponse(200, successEnvelope({ feeAmount: '150', taxTotal: '0', totalCharge: '150' })));
+  await client.wallet.fees.quote({
+    programId: ID.program, operationType: WalletFeeOperationType.CARD_AUTH, currency: 'TRY', amount: '50000',
+    merchantCode: '5411', spendRegion: WalletFeeSpendRegion.INTERNATIONAL, cardEntryMode: WalletFeeCardEntryMode.CONTACTLESS,
+  });
+  const body = JSON.parse(calls.filter((call) => call.body)[0].body);
+  assert.equal(body.operationType, 'CARD_AUTH');
+  assert.equal(body.merchantCode, '5411');
+  assert.equal(body.spendRegion, 'INTERNATIONAL');
+  assert.equal(body.cardEntryMode, 'CONTACTLESS');
+  for (const field of ['merchantCode', 'spendRegion', 'cardEntryMode']) {
+    assert.ok(WALLET_ROUTES.quoteFees.optional.includes(field), field);
+  }
+  assert.deepEqual(Object.values(WalletFeeSpendRegion), ['DOMESTIC', 'INTERNATIONAL']);
+  assert.deepEqual(Object.values(WalletFeeCardEntryMode), ['CONTACTLESS', 'CHIP', 'ECOMMERCE', 'OTHER']);
+});
+
+test('fee rules: a card top-up quote flags an amount the fee would consume', async () => {
+  const quote = { feeAmount: '500', taxTotal: '0', totalCharge: '500', amountTooLow: true };
+  const { client } = makeClient(() => jsonResponse(200, successEnvelope(quote)));
+  const answer = await client.wallet.fees.quote({
+    programId: ID.program, operationType: WalletFeeOperationType.TOPUP_CARD, currency: 'TRY', amount: '300',
+  });
+  assert.equal(answer.amountTooLow, true);
+  assert.equal(WalletFeeErrorCode.TOPUP_AMOUNT_TOO_LOW, 'WALLET_TOPUP_AMOUNT_TOO_LOW');
+});
+
+test('fee rules: values follow the gateway', () => {
+  assert.equal(Object.keys(WalletFeeOperationType).length, 15);
+  assert.equal(WalletFeeOperationType.CARD_AUTH, 'CARD_AUTH');
+  for (const name of ['CASHOUT_ATM', 'CASHOUT_QR', 'TOPUP_TRANSFER', 'BULK_PAYOUT_WALLET', 'BULK_PAYOUT_IBAN', 'CRYPTO_SWAP', 'CRYPTO_TRANSFER']) {
+    assert.equal(WalletFeeOperationType[name], name);
+  }
+  assert.equal(WalletOperationType.FEE_GOODWILL_CREDIT, 'FEE_GOODWILL_CREDIT');
+  assert.deepEqual(Object.values(WalletFeeResultKind), ['NO_TARIFF', 'TARIFF', 'OWN_FEE', 'DISCOUNT', 'FREE', 'ALLOWANCE']);
+  assert.deepEqual(Object.values(WalletFeeReason), ['NO_FEE', 'TARIFF', 'OWN_FEE', 'DISCOUNT', 'FREE', 'ALLOWANCE']);
+  assert.equal(Object.keys(WalletInitiationChannel).length, 14);
+  assert.deepEqual(Object.values(WalletFeeAllowancePeriod), ['DAY', 'WEEK', 'MONTH', 'YEAR', 'LIFETIME']);
+  assert.equal(WalletFeeErrorCode.BULK_INSUFFICIENT_FUNDS, 'WALLET_BULK_INSUFFICIENT_FUNDS');
+});
+
+test('fee rules: a changed fee asks for a new quote, other refusals do not', async () => {
+  for (const message of [
+    'quote expired: fee changed since quote — re-quote required',
+    'quote expired: fee quote is no longer valid — re-quote required',
+    'quote expired: fee schedule version changed since quote — re-quote required',
+  ]) assert.equal(isWalletFeeRequoteRequired('WALLET_VALIDATION', message), true, message);
+  assert.equal(isWalletFeeRequoteRequired('WALLET_INTEGRITY_INVALID', 'fee quote token invalid'), true);
+  assert.equal(isWalletFeeRequoteRequired('WALLET_VALIDATION', 'amount must be positive'), false);
+  assert.equal(isWalletFeeRequoteRequired('WALLET_LIMIT_EXCEEDED', 'quote expired: re-quote required'), false);
+  assert.equal(isWalletFeeRequoteRequired(undefined, undefined), false);
+
+  const { client } = makeClient(() => jsonResponse(400, { code: 'WALLET_VALIDATION', message: 'quote expired: fee changed since quote — re-quote required' }));
+  await assert.rejects(
+    () => client.wallet.transfers.initiateW2Iban({ ...IBAN, feeQuoteToken: 'signed.quote' }, 'k-requote'),
+    (error) => error instanceof ApiError && isWalletFeeRequoteRequired(error.code, error.message),
+  );
+});
+
+test('fee rules: card fee status, bulk shortfall details and fee refund purpose', async () => {
+  assert.deepEqual(Object.values(WalletCardFeeStatus), ['NONE', 'RESERVED', 'CHARGED', 'RETURNED']);
+  assert.equal(walletFeeRefundMovement('FEE_REFUND:CASHOUT_ATM'), 'CASHOUT_ATM');
+  assert.equal(walletFeeRefundMovement('FEE_REFUND:CARD_AUTH'), 'CARD_AUTH');
+  for (const purpose of [null, undefined, '', 'ORDER', 'FEE_REFUND:', 'FEE_REFUND:x y']) {
+    assert.equal(walletFeeRefundMovement(purpose), null, String(purpose));
+  }
+  const details = {
+    requiredMinor: '150310', availableMinor: '150000', shortfallMinor: '310',
+    amountMinor: '150000', feeTotalMinor: '300', taxTotalMinor: '10', currency: 'TRY',
+  };
+  assert.deepEqual([...WALLET_BULK_INSUFFICIENT_FUNDS_DETAIL_FIELDS], Object.keys(details));
+  const { client } = makeClient(() => jsonResponse(422, { code: 'WALLET_BULK_INSUFFICIENT_FUNDS', message: 'source balance does not cover', details }));
+  await assert.rejects(
+    () => client.wallet.bulkPayouts.approve(ID.batch, { approve: true }),
+    (error) => error instanceof ApiError && error.statusCode === 422 && error.code === 'WALLET_BULK_INSUFFICIENT_FUNDS'
+      && error.response.details.shortfallMinor === '310',
   );
 });

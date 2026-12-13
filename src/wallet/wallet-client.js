@@ -234,7 +234,23 @@ class WalletCorporate {
 class WalletFees {
   constructor(call) { this.call = call; }
 
-  /** The fee, tax and total charge an operation would cost. */
+  /**
+   * The fee, tax and total charge an operation would cost, and why: the fee
+   * rule applied (`appliedRuleKey`, `appliedRuleName`), `resultKind`, the
+   * default fee without the rule (`tariffFee`) and the customer's remaining
+   * free allowance (`allowance`). With `endUserId` the answer carries a signed
+   * `feeQuoteToken` to send back when starting the operation.
+   *
+   * Card spending (`operationType` `CARD_AUTH`): the optional `merchantCode`
+   * (4 digits), `spendRegion` and `cardEntryMode` give the fee a real card
+   * spend would be charged; a field left out counts as not provided with the
+   * spend. With another `operationType` the gateway refuses them (400
+   * `WALLET_VALIDATION`).
+   *
+   * Card top-up (`TOPUP_CARD`): `amountTooLow` is `true` when fee + tax is not
+   * less than the amount; starting that top-up is refused (422
+   * `WALLET_TOPUP_AMOUNT_TOO_LOW`, the card is not charged).
+   */
   async quote(request) {
     return unwrap(await this.call('quoteFees', {}, request));
   }
@@ -244,8 +260,11 @@ class WalletFees {
  * Money moves in two steps: `initiate*` reserves the limit and returns
  * `{ operationId, integrityHash, nonce, otpRequired, … }`; `complete*` with the
  * same `integrityHash` and `nonce` (and the OTP when `otpRequired`) commits it.
- * Quote first to show the fee; pass its `scheduleVersionId` to `initiate*` to
- * hold that fee.
+ * Quote first to show the fee; send its `feeQuoteToken` back to `initiate*` to
+ * hold that fee (`scheduleVersionId` keeps working for older integrations). If
+ * the fee changed before the customer confirmed, `initiate*` is refused
+ * (`isWalletFeeRequoteRequired(error.code, error.message)`): quote again, show
+ * the new fee and ask the customer to confirm again.
  */
 class WalletTransfers {
   constructor(call) { this.call = call; }

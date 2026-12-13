@@ -378,7 +378,7 @@ const transfer = {
 
 const quote = await wallet.transfers.quoteW2W(transfer);
 const started = await wallet.transfers.initiateW2W(
-  { ...transfer, scheduleVersionId: quote.scheduleVersionId, otpChannel: 'SMS' },
+  { ...transfer, feeQuoteToken: quote.feeQuoteToken, otpChannel: 'SMS' },
   `w2w-init-${transferId}`,
 );
 const done = await wallet.transfers.completeW2W(started.operationId, {
@@ -402,6 +402,37 @@ const done = await wallet.transfers.completeW2W(started.operationId, {
   `wallet.payment.completed`, `wallet.topup.completed`,
   `wallet.withdrawal.completed`, `*.failed`, `*.reversed`). The wallet fields
   are under the delivery's `data`.
+
+### Fee rules
+
+Fee rules: quote with the customer (`endUserId`, and `rail` / `recipientType` / `merchantEndUserId` when the rule depends on them) and show the fee with its reason: `appliedRuleName` (the name you gave the rule in the panel, customer-facing), `resultKind` and the remaining free allowance (`allowance`: `unit`, `period`, `limit`, `remaining`). Send the quote's `feeQuoteToken` back when starting the operation: if the fee changed before the customer confirmed (a rule or schedule changed, the allowance was used, or the token is older than 10 minutes), the gateway refuses the start (400 `WALLET_VALIDATION` "… re-quote required", or `WALLET_INTEGRITY_INVALID` for an altered token) and no money moves. Quote again, show the new fee and ask the customer to confirm again with a new key; never retry silently. Operations carry `initiationChannel`, `feeRuleName` and `feeResultKind`.
+
+Card spending quote (`operationType` `CARD_AUTH`): send the optional `merchantCode` (the merchant's 4-digit category code), `spendRegion` (`DOMESTIC`, `INTERNATIONAL`) and `cardEntryMode` (`CONTACTLESS`, `CHIP`, `ECOMMERCE`, `OTHER`) to get the fee a real card spend would be charged. A field you leave out counts as not provided with the spend: a fee rule that looks at it does not apply. With any other `operationType` the gateway refuses these fields (400 `WALLET_VALIDATION`). Values: `WalletFeeSpendRegion`, `WalletFeeCardEntryMode`.
+
+Card top-up quote (`operationType` `TOPUP_CARD`): the card is charged the amount, and the fee and its tax come out of the money added to the wallet. When fee + tax is not less than the amount the quote carries `amountTooLow: true`, and starting that top-up is refused before the card is charged (422 `WALLET_TOPUP_AMOUNT_TOO_LOW`, `WalletFeeErrorCode.TOPUP_AMOUNT_TOO_LOW`): ask the customer for a higher amount. `amountTooLow` is `false` for every other movement; a gateway that does not send it yet means `false`.
+
+```js
+const { WalletFeeOperationType, WalletFeeRail, isWalletFeeRequoteRequired } = require('@lunixi/node-sdk');
+
+const quote = await wallet.fees.quote({
+  programId, operationType: WalletFeeOperationType.W2IBAN_WITHDRAW,
+  currency: 'TRY', amount: '50000', endUserId, rail: WalletFeeRail.FAST,
+});
+// show quote.feeAmount + quote.taxTotal, quote.appliedRuleName, quote.allowance
+try {
+  await wallet.transfers.initiateW2Iban({ ...ibanTransfer, feeQuoteToken: quote.feeQuoteToken }, initKey);
+} catch (error) {
+  if (!isWalletFeeRequoteRequired(error.code, error.message)) throw error;
+  // the fee changed: quote again, show the new fee, ask again (new key)
+}
+
+// what a card spend would cost (card spending only)
+const cardQuote = await wallet.fees.quote({
+  programId, operationType: WalletFeeOperationType.CARD_AUTH, currency: 'TRY', amount: '50000', endUserId,
+  merchantCode: '5411', spendRegion: 'INTERNATIONAL', cardEntryMode: 'CONTACTLESS',
+});
+```
+
 
 ### Customer session on your site (merchant-vouched)
 
@@ -2624,6 +2655,7 @@ node samples/02-payments/split-payment.js
 node samples/03-cards/store-card-with-3ds.js
 node samples/04-reporting/list-payments.js
 node samples/07-payment-links/create-invoice-link.js
+node samples/08-wallet/fee-quote.js
 node samples/08-wallet/transfer-w2w.js
 node samples/09-bank-accounts/list-accounts.js
 node samples/10-insurance/offer-insurance-in-payment.js

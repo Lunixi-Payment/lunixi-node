@@ -32,6 +32,186 @@ const WalletBulkTargetType = freeze({ WALLET: 'WALLET', IBAN: 'IBAN' });
 const WalletCorporateAccountStatus = freeze({ ACTIVE: 'ACTIVE', ARCHIVED: 'ARCHIVED' });
 
 /**
+ * Wallet movements a fee can be defined for — `operationType` of
+ * `fees.quote` (gateway `WALLET_FEE_BEARING_MOVEMENTS`, 15 movements). Card
+ * spending (`CARD_AUTH`) is charged on the authorisation: the fee is reserved
+ * with the hold and taken when the spend clears.
+ */
+const WalletFeeOperationType = freeze({
+  W2W_TRANSFER: 'W2W_TRANSFER',
+  W2IBAN_WITHDRAW: 'W2IBAN_WITHDRAW',
+  WITHDRAW_BANK: 'WITHDRAW_BANK',
+  TOPUP_CARD: 'TOPUP_CARD',
+  TOPUP_AGENT: 'TOPUP_AGENT',
+  PAYMENT_BUY: 'PAYMENT_BUY',
+  BILL_PAY: 'BILL_PAY',
+  CASHOUT_ATM: 'CASHOUT_ATM',
+  CASHOUT_QR: 'CASHOUT_QR',
+  TOPUP_TRANSFER: 'TOPUP_TRANSFER',
+  BULK_PAYOUT_WALLET: 'BULK_PAYOUT_WALLET',
+  BULK_PAYOUT_IBAN: 'BULK_PAYOUT_IBAN',
+  CRYPTO_SWAP: 'CRYPTO_SWAP',
+  CRYPTO_TRANSFER: 'CRYPTO_TRANSFER',
+  CARD_AUTH: 'CARD_AUTH',
+});
+/** `operationType` of an operation (`operations.list` / `operations.get`). */
+const WalletOperationType = freeze({
+  W2W_TRANSFER: 'W2W_TRANSFER',
+  W2IBAN_WITHDRAW: 'W2IBAN_WITHDRAW',
+  WITHDRAW_BANK: 'WITHDRAW_BANK',
+  TOPUP_CARD: 'TOPUP_CARD',
+  TOPUP_TRANSFER: 'TOPUP_TRANSFER',
+  TOPUP_AGENT: 'TOPUP_AGENT',
+  TOPUP_REFUND: 'TOPUP_REFUND',
+  PAYMENT_BUY: 'PAYMENT_BUY',
+  REFUND_CREDIT: 'REFUND_CREDIT',
+  CASHOUT_ATM: 'CASHOUT_ATM',
+  CASHOUT_QR: 'CASHOUT_QR',
+  BILL_PAY: 'BILL_PAY',
+  CRYPTO_SWAP: 'CRYPTO_SWAP',
+  CARD_AUTH: 'CARD_AUTH',
+  /** A fee refund credited to the customer. */
+  FEE_GOODWILL_CREDIT: 'FEE_GOODWILL_CREDIT',
+});
+/** `resultKind` of a fee quote and `feeResultKind` of an operation. */
+const WalletFeeResultKind = freeze({
+  /** The program has no fee schedule: no fee. */
+  NO_TARIFF: 'NO_TARIFF',
+  /** The program's default fee schedule applied. */
+  TARIFF: 'TARIFF',
+  /** A fee rule set its own fee. */
+  OWN_FEE: 'OWN_FEE',
+  /** A fee rule discounted the default fee. */
+  DISCOUNT: 'DISCOUNT',
+  /** A fee rule made the movement free. */
+  FREE: 'FREE',
+  /** The customer's free allowance covered the whole movement. */
+  ALLOWANCE: 'ALLOWANCE',
+});
+/** `feeReason` the customer portal returns (no internal rule key). */
+const WalletFeeReason = freeze({
+  NO_FEE: 'NO_FEE',
+  TARIFF: 'TARIFF',
+  OWN_FEE: 'OWN_FEE',
+  DISCOUNT: 'DISCOUNT',
+  FREE: 'FREE',
+  ALLOWANCE: 'ALLOWANCE',
+});
+/** `rail` of a fee quote (IBAN transfer / bank withdrawal). */
+const WalletFeeRail = freeze({ FAST: 'FAST', EFT: 'EFT', HAVALE: 'HAVALE' });
+/** `recipientType` of a fee quote (wallet-to-wallet transfer). */
+const WalletFeeRecipientType = freeze({ PERSONAL: 'PERSONAL', BUSINESS: 'BUSINESS' });
+/** `spendRegion` of a card spending (`CARD_AUTH`) fee quote. */
+const WalletFeeSpendRegion = freeze({ DOMESTIC: 'DOMESTIC', INTERNATIONAL: 'INTERNATIONAL' });
+/** `cardEntryMode` of a card spending (`CARD_AUTH`) fee quote: how the card was used. */
+const WalletFeeCardEntryMode = freeze({ CONTACTLESS: 'CONTACTLESS', CHIP: 'CHIP', ECOMMERCE: 'ECOMMERCE', OTHER: 'OTHER' });
+/** `clamp` of a fee quote: the fee was raised to the minimum or cut to the maximum. */
+const WalletFeeClamp = freeze({ MIN: 'MIN', MAX: 'MAX' });
+const WalletFeeAllowanceUnit = freeze({ COUNT: 'COUNT', AMOUNT: 'AMOUNT' });
+const WalletFeeAllowancePeriod = freeze({
+  DAY: 'DAY',
+  WEEK: 'WEEK',
+  MONTH: 'MONTH',
+  YEAR: 'YEAR',
+  LIFETIME: 'LIFETIME',
+});
+/**
+ * `feeStatus` of a card spend (portal card movements): `NONE` no fee;
+ * `RESERVED` the authorisation is open, the reserved fee is shown; `CHARGED`
+ * the spend cleared, the fee taken is shown; `RETURNED` declined, reversed or
+ * expired — the reserved fee is shown and `totalCharge` is `"0"`.
+ */
+const WalletCardFeeStatus = freeze({
+  NONE: 'NONE',
+  RESERVED: 'RESERVED',
+  CHARGED: 'CHARGED',
+  RETURNED: 'RETURNED',
+});
+/**
+ * `details` of 422 `WALLET_BULK_INSUFFICIENT_FUNDS` (bulk payout approval):
+ * minor-unit amounts in the batch currency. `requiredMinor` = amounts + fees +
+ * taxes, `shortfallMinor` = what is missing.
+ */
+const WALLET_BULK_INSUFFICIENT_FUNDS_DETAIL_FIELDS = freeze([
+  'requiredMinor',
+  'availableMinor',
+  'shortfallMinor',
+  'amountMinor',
+  'feeTotalMinor',
+  'taxTotalMinor',
+  'currency',
+]);
+/** `paymentPurpose` of a fee refund credit (`FEE_GOODWILL_CREDIT`): `FEE_REFUND:<movement>`. */
+const WALLET_FEE_REFUND_PURPOSE_PREFIX = 'FEE_REFUND:';
+
+/**
+ * The movement whose fee a fee refund credit returned (`FEE_REFUND:CASHOUT_ATM`
+ * → `CASHOUT_ATM`); `null` for any other purpose. The credit's
+ * `destinationRef` is the Lunixi id of the record the fee was taken on.
+ *
+ * @param {string|undefined|null} paymentPurpose
+ * @returns {string|null}
+ */
+function walletFeeRefundMovement(paymentPurpose) {
+  const value = String(paymentPurpose ?? '').trim();
+  if (!value.startsWith(WALLET_FEE_REFUND_PURPOSE_PREFIX)) return null;
+  const movement = value.slice(WALLET_FEE_REFUND_PURPOSE_PREFIX.length);
+  return /^[A-Z0-9_]{1,48}$/.test(movement) ? movement : null;
+}
+
+/** `initiationChannel` of an operation: where it was started (set by the gateway). */
+const WalletInitiationChannel = freeze({
+  APP: 'APP',
+  API: 'API',
+  PANEL: 'PANEL',
+  QR_MERCHANT: 'QR_MERCHANT',
+  QR_P2P: 'QR_P2P',
+  TERMINAL: 'TERMINAL',
+  CPM: 'CPM',
+  INVOICE: 'INVOICE',
+  AGENT: 'AGENT',
+  ATM: 'ATM',
+  CARD_NETWORK: 'CARD_NETWORK',
+  BANK_INBOUND: 'BANK_INBOUND',
+  BULK: 'BULK',
+  SYSTEM: 'SYSTEM',
+});
+/** Fee related error codes of the wallet routes. */
+const WalletFeeErrorCode = freeze({
+  /** 400 — validation; with a `quote expired: … re-quote required` message the fee changed since the quote. */
+  VALIDATION: 'WALLET_VALIDATION',
+  /** 400 — the `feeQuoteToken` sent back was altered or is not readable: quote again. */
+  QUOTE_INVALID: 'WALLET_INTEGRITY_INVALID',
+  /** 422 — a bulk payout with fees: the balance does not cover amounts + fees + taxes. */
+  BULK_INSUFFICIENT_FUNDS: 'WALLET_BULK_INSUFFICIENT_FUNDS',
+  /**
+   * 422 — a card top-up whose fee + tax is not less than the amount: nothing
+   * would reach the wallet. The card is not charged; ask for a higher amount
+   * (the fee quote flags it with `amountTooLow`).
+   */
+  TOPUP_AMOUNT_TOO_LOW: 'WALLET_TOPUP_AMOUNT_TOO_LOW',
+  /** The customer's free allowance was used up by another operation. */
+  ALLOWANCE_EXHAUSTED: 'WALLET_FEE_ALLOWANCE_EXHAUSTED',
+});
+
+const FEE_REQUOTE_MESSAGE = /quote expired:.*re-quote required/i;
+
+/**
+ * True when an `initiate*` call was refused because the fee shown to the
+ * customer is no longer the fee that would be charged (the fee changed, the
+ * `feeQuoteToken` expired after 10 minutes, or it belongs to another request).
+ * Quote again, show the new fee and ask the customer to confirm again — do not
+ * retry silently.
+ *
+ * @param {string|undefined|null} code    the error code (`error.code`)
+ * @param {string|undefined|null} message the error message
+ */
+function isWalletFeeRequoteRequired(code, message) {
+  if (code === WalletFeeErrorCode.QUOTE_INVALID) return true;
+  return code === WalletFeeErrorCode.VALIDATION && FEE_REQUOTE_MESSAGE.test(String(message ?? ''));
+}
+
+/**
  * Merchant-vouched customer session (`/api/v1/wallet/customer-sessions`).
  * The code goes to the contact pinned when the end user was created
  * (`customerContact`); the channel is the platform's notification policy and
@@ -293,7 +473,13 @@ const WALLET_ROUTES = freeze({
   // Fees
   quoteFees: {
     method: 'POST', path: '/api/v1/wallet/fees/quote', idempotencyKey: false,
-    required: ['programId', 'operationType', 'currency', 'amount'], optional: ['at'],
+    required: ['programId', 'operationType', 'currency', 'amount'],
+    // endUserId: fee rules for this customer + a signed `feeQuoteToken` in the
+    // answer. rail (IBAN / bank withdrawal), recipientType (wallet transfer),
+    // merchantEndUserId (payment at a business): context of the fee rules.
+    // merchantCode (4 digits), spendRegion, cardEntryMode: card spending
+    // (operationType CARD_AUTH) only; the gateway refuses them otherwise.
+    optional: ['at', 'endUserId', 'rail', 'recipientType', 'merchantEndUserId', 'merchantCode', 'spendRegion', 'cardEntryMode'],
   },
 
   // Wallet-to-wallet transfers
@@ -305,7 +491,7 @@ const WALLET_ROUTES = freeze({
   initiateW2W: {
     method: 'POST', path: '/api/v1/wallet/transfers/w2w', idempotencyKey: true,
     required: ['endUserId', 'sourceWalletAccountId', 'amount', 'currency'],
-    optional: ['destinationWalletNo', 'destinationPhone', 'paymentPurpose', 'scheduleVersionId', 'otpDestination', 'otpChannel', 'locale'],
+    optional: ['destinationWalletNo', 'destinationPhone', 'paymentPurpose', 'scheduleVersionId', 'feeQuoteToken', 'otpDestination', 'otpChannel', 'locale'],
   },
   completeW2W: {
     method: 'POST', path: '/api/v1/wallet/transfers/w2w/:operationId/complete', idempotencyKey: true,
@@ -321,7 +507,7 @@ const WALLET_ROUTES = freeze({
   initiateW2Iban: {
     method: 'POST', path: '/api/v1/wallet/transfers/w2iban', idempotencyKey: true,
     required: ['endUserId', 'sourceWalletAccountId', 'beneficiaryName', 'iban', 'amount', 'currency'],
-    optional: ['bankCode', 'paymentPurpose', 'scheduleVersionId', 'otpDestination', 'otpChannel', 'locale'],
+    optional: ['bankCode', 'paymentPurpose', 'scheduleVersionId', 'feeQuoteToken', 'otpDestination', 'otpChannel', 'locale'],
   },
   completeW2Iban: {
     method: 'POST', path: '/api/v1/wallet/transfers/w2iban/:operationId/complete', idempotencyKey: true,
@@ -337,7 +523,7 @@ const WALLET_ROUTES = freeze({
   initiateBankWithdrawal: {
     method: 'POST', path: '/api/v1/wallet/withdrawals/bank', idempotencyKey: true,
     required: ['endUserId', 'sourceWalletAccountId', 'beneficiaryName', 'iban', 'amount', 'currency'],
-    optional: ['bankCode', 'paymentPurpose', 'scheduleVersionId', 'otpDestination', 'otpChannel', 'locale'],
+    optional: ['bankCode', 'paymentPurpose', 'scheduleVersionId', 'feeQuoteToken', 'otpDestination', 'otpChannel', 'locale'],
   },
   completeBankWithdrawal: {
     method: 'POST', path: '/api/v1/wallet/withdrawals/bank/:operationId/complete', idempotencyKey: true,
@@ -493,6 +679,24 @@ module.exports = {
   WalletQrImageFormat,
   WalletBulkTargetType,
   WalletCorporateAccountStatus,
+  WalletFeeOperationType,
+  WalletOperationType,
+  WalletFeeResultKind,
+  WalletFeeReason,
+  WalletFeeRail,
+  WalletFeeRecipientType,
+  WalletFeeSpendRegion,
+  WalletFeeCardEntryMode,
+  WalletFeeClamp,
+  WalletFeeAllowanceUnit,
+  WalletFeeAllowancePeriod,
+  WalletInitiationChannel,
+  WalletFeeErrorCode,
+  isWalletFeeRequoteRequired,
+  WalletCardFeeStatus,
+  WALLET_BULK_INSUFFICIENT_FUNDS_DETAIL_FIELDS,
+  WALLET_FEE_REFUND_PURPOSE_PREFIX,
+  walletFeeRefundMovement,
   WalletCustomerSessionRevokeReason,
   WalletCustomerSessionDeliveryChannel,
   WalletCustomerSessionOtpPurpose,

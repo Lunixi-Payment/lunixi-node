@@ -54,6 +54,7 @@ const TRANSFER_FIELDS = freeze({
   currency,
   paymentPurpose: text(64),
   scheduleVersionId: text(64),
+  feeQuoteToken: text(2048),
   locale: text(8),
 });
 
@@ -123,7 +124,7 @@ const WALLET_PORTAL_ROUTES = freeze({
   initiateW2W: {
     method: 'POST', path: `${BASE}/me/transfers/w2w`, idempotencyKey: true,
     required: ['sourceWalletAccountId', 'amount', 'currency'],
-    optional: ['easyAddressResolutionId', 'destinationWalletNo', 'destinationPhone', 'paymentPurpose', 'scheduleVersionId', 'locale'],
+    optional: ['easyAddressResolutionId', 'destinationWalletNo', 'destinationPhone', 'paymentPurpose', 'scheduleVersionId', 'feeQuoteToken', 'locale'],
     rules: TRANSFER_FIELDS,
   },
   completeW2W: {

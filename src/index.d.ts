@@ -3412,6 +3412,257 @@ export const WalletBulkTargetType: { readonly WALLET: 'WALLET'; readonly IBAN: '
 export type WalletBulkTargetTypeValue = (typeof WalletBulkTargetType)[keyof typeof WalletBulkTargetType];
 export const WalletCorporateAccountStatus: { readonly ACTIVE: 'ACTIVE'; readonly ARCHIVED: 'ARCHIVED' };
 export type WalletCorporateAccountStatusValue = (typeof WalletCorporateAccountStatus)[keyof typeof WalletCorporateAccountStatus];
+/** Movements a fee can be defined for — `operationType` of `fees.quote`. */
+export const WalletFeeOperationType: {
+  readonly W2W_TRANSFER: 'W2W_TRANSFER';
+  readonly W2IBAN_WITHDRAW: 'W2IBAN_WITHDRAW';
+  readonly WITHDRAW_BANK: 'WITHDRAW_BANK';
+  readonly TOPUP_CARD: 'TOPUP_CARD';
+  readonly TOPUP_AGENT: 'TOPUP_AGENT';
+  readonly PAYMENT_BUY: 'PAYMENT_BUY';
+  readonly BILL_PAY: 'BILL_PAY';
+  readonly CASHOUT_ATM: 'CASHOUT_ATM';
+  readonly CASHOUT_QR: 'CASHOUT_QR';
+  readonly TOPUP_TRANSFER: 'TOPUP_TRANSFER';
+  readonly BULK_PAYOUT_WALLET: 'BULK_PAYOUT_WALLET';
+  readonly BULK_PAYOUT_IBAN: 'BULK_PAYOUT_IBAN';
+  readonly CRYPTO_SWAP: 'CRYPTO_SWAP';
+  readonly CRYPTO_TRANSFER: 'CRYPTO_TRANSFER';
+  readonly CARD_AUTH: 'CARD_AUTH';
+};
+export type WalletFeeOperationTypeValue = (typeof WalletFeeOperationType)[keyof typeof WalletFeeOperationType];
+/** `operationType` of an operation. */
+export const WalletOperationType: {
+  readonly W2W_TRANSFER: 'W2W_TRANSFER';
+  readonly W2IBAN_WITHDRAW: 'W2IBAN_WITHDRAW';
+  readonly WITHDRAW_BANK: 'WITHDRAW_BANK';
+  readonly TOPUP_CARD: 'TOPUP_CARD';
+  readonly TOPUP_TRANSFER: 'TOPUP_TRANSFER';
+  readonly TOPUP_AGENT: 'TOPUP_AGENT';
+  readonly TOPUP_REFUND: 'TOPUP_REFUND';
+  readonly PAYMENT_BUY: 'PAYMENT_BUY';
+  readonly REFUND_CREDIT: 'REFUND_CREDIT';
+  readonly CASHOUT_ATM: 'CASHOUT_ATM';
+  readonly CASHOUT_QR: 'CASHOUT_QR';
+  readonly BILL_PAY: 'BILL_PAY';
+  readonly CRYPTO_SWAP: 'CRYPTO_SWAP';
+  readonly CARD_AUTH: 'CARD_AUTH';
+  readonly FEE_GOODWILL_CREDIT: 'FEE_GOODWILL_CREDIT';
+};
+export type WalletOperationTypeValue = (typeof WalletOperationType)[keyof typeof WalletOperationType];
+export const WalletFeeResultKind: {
+  readonly NO_TARIFF: 'NO_TARIFF';
+  readonly TARIFF: 'TARIFF';
+  readonly OWN_FEE: 'OWN_FEE';
+  readonly DISCOUNT: 'DISCOUNT';
+  readonly FREE: 'FREE';
+  readonly ALLOWANCE: 'ALLOWANCE';
+};
+export type WalletFeeResultKindValue = (typeof WalletFeeResultKind)[keyof typeof WalletFeeResultKind];
+/** `feeReason` of the customer portal. */
+export const WalletFeeReason: {
+  readonly NO_FEE: 'NO_FEE';
+  readonly TARIFF: 'TARIFF';
+  readonly OWN_FEE: 'OWN_FEE';
+  readonly DISCOUNT: 'DISCOUNT';
+  readonly FREE: 'FREE';
+  readonly ALLOWANCE: 'ALLOWANCE';
+};
+export type WalletFeeReasonValue = (typeof WalletFeeReason)[keyof typeof WalletFeeReason];
+export const WalletFeeRail: { readonly FAST: 'FAST'; readonly EFT: 'EFT'; readonly HAVALE: 'HAVALE' };
+export type WalletFeeRailValue = (typeof WalletFeeRail)[keyof typeof WalletFeeRail];
+export const WalletFeeRecipientType: { readonly PERSONAL: 'PERSONAL'; readonly BUSINESS: 'BUSINESS' };
+export type WalletFeeRecipientTypeValue = (typeof WalletFeeRecipientType)[keyof typeof WalletFeeRecipientType];
+/** `spendRegion` of a card spending (`CARD_AUTH`) fee quote. */
+export const WalletFeeSpendRegion: { readonly DOMESTIC: 'DOMESTIC'; readonly INTERNATIONAL: 'INTERNATIONAL' };
+export type WalletFeeSpendRegionValue = (typeof WalletFeeSpendRegion)[keyof typeof WalletFeeSpendRegion];
+/** `cardEntryMode` of a card spending (`CARD_AUTH`) fee quote: how the card was used. */
+export const WalletFeeCardEntryMode: {
+  readonly CONTACTLESS: 'CONTACTLESS';
+  readonly CHIP: 'CHIP';
+  readonly ECOMMERCE: 'ECOMMERCE';
+  readonly OTHER: 'OTHER';
+};
+export type WalletFeeCardEntryModeValue = (typeof WalletFeeCardEntryMode)[keyof typeof WalletFeeCardEntryMode];
+export const WalletFeeClamp: { readonly MIN: 'MIN'; readonly MAX: 'MAX' };
+export type WalletFeeClampValue = (typeof WalletFeeClamp)[keyof typeof WalletFeeClamp];
+export const WalletFeeAllowanceUnit: { readonly COUNT: 'COUNT'; readonly AMOUNT: 'AMOUNT' };
+export type WalletFeeAllowanceUnitValue = (typeof WalletFeeAllowanceUnit)[keyof typeof WalletFeeAllowanceUnit];
+export const WalletFeeAllowancePeriod: {
+  readonly DAY: 'DAY';
+  readonly WEEK: 'WEEK';
+  readonly MONTH: 'MONTH';
+  readonly YEAR: 'YEAR';
+  readonly LIFETIME: 'LIFETIME';
+};
+export type WalletFeeAllowancePeriodValue = (typeof WalletFeeAllowancePeriod)[keyof typeof WalletFeeAllowancePeriod];
+/** Where an operation was started (set by the gateway). */
+export const WalletInitiationChannel: {
+  readonly APP: 'APP';
+  readonly API: 'API';
+  readonly PANEL: 'PANEL';
+  readonly QR_MERCHANT: 'QR_MERCHANT';
+  readonly QR_P2P: 'QR_P2P';
+  readonly TERMINAL: 'TERMINAL';
+  readonly CPM: 'CPM';
+  readonly INVOICE: 'INVOICE';
+  readonly AGENT: 'AGENT';
+  readonly ATM: 'ATM';
+  readonly CARD_NETWORK: 'CARD_NETWORK';
+  readonly BANK_INBOUND: 'BANK_INBOUND';
+  readonly BULK: 'BULK';
+  readonly SYSTEM: 'SYSTEM';
+};
+export type WalletInitiationChannelValue = (typeof WalletInitiationChannel)[keyof typeof WalletInitiationChannel];
+export const WalletFeeErrorCode: {
+  readonly VALIDATION: 'WALLET_VALIDATION';
+  readonly QUOTE_INVALID: 'WALLET_INTEGRITY_INVALID';
+  readonly BULK_INSUFFICIENT_FUNDS: 'WALLET_BULK_INSUFFICIENT_FUNDS';
+  /** 422 — a card top-up whose fee + tax is not less than the amount; the card is not charged. */
+  readonly TOPUP_AMOUNT_TOO_LOW: 'WALLET_TOPUP_AMOUNT_TOO_LOW';
+  readonly ALLOWANCE_EXHAUSTED: 'WALLET_FEE_ALLOWANCE_EXHAUSTED';
+};
+/**
+ * True when an `initiate*` call was refused because the quoted fee is no longer
+ * the fee that would be charged: quote again, show the new fee, ask again.
+ */
+export function isWalletFeeRequoteRequired(code: string | null | undefined, message: string | null | undefined): boolean;
+
+/** `feeStatus` of a card spend. */
+export const WalletCardFeeStatus: {
+  readonly NONE: 'NONE';
+  readonly RESERVED: 'RESERVED';
+  readonly CHARGED: 'CHARGED';
+  readonly RETURNED: 'RETURNED';
+};
+export type WalletCardFeeStatusValue = (typeof WalletCardFeeStatus)[keyof typeof WalletCardFeeStatus];
+/** Fee fields of a card movement (portal `me/cards/:id/authorizations`). */
+export interface WalletCardAuthorizationFeeFields {
+  /** Reserved while open, taken once cleared; reserved again when returned. */
+  feeTotal: string;
+  taxTotal: string;
+  /** Spend + fee + tax; `"0"` when returned. */
+  totalCharge: string;
+  feeStatus: WalletCardFeeStatusValue;
+  appliedRuleName: string | null;
+  resultKind: WalletFeeResultKindValue | null;
+}
+export const WALLET_BULK_INSUFFICIENT_FUNDS_DETAIL_FIELDS: readonly string[];
+/** `error.response.details` of 422 `WALLET_BULK_INSUFFICIENT_FUNDS` (minor units, batch currency). */
+export interface WalletBulkInsufficientFundsDetails {
+  requiredMinor: string;
+  availableMinor: string;
+  shortfallMinor: string;
+  amountMinor: string;
+  feeTotalMinor: string;
+  taxTotalMinor: string;
+  currency: string;
+}
+/** `paymentPurpose` prefix of a fee refund credit (`FEE_GOODWILL_CREDIT`). */
+export const WALLET_FEE_REFUND_PURPOSE_PREFIX: 'FEE_REFUND:';
+/** `FEE_REFUND:CASHOUT_ATM` → `CASHOUT_ATM`; `null` for any other purpose. */
+export function walletFeeRefundMovement(paymentPurpose: string | null | undefined): string | null;
+/** Fee fields of a crypto swap quote / execution / transfer (portal); `providerCode` is not returned. */
+export interface WalletPortalCryptoFeeFields {
+  /** Swap quote: received before the fee (`toAmount` is net). */
+  grossToAmount?: string;
+  feeAsset: string;
+  feeTotal: string;
+  taxTotal: string;
+  appliedRuleName?: string | null;
+  resultKind?: WalletFeeResultKindValue | null;
+}
+/** The customer's remaining free allowance of the applied fee rule. */
+export interface WalletFeeAllowance {
+  unit: WalletFeeAllowanceUnitValue;
+  period: WalletFeeAllowancePeriodValue;
+  /** COUNT: number of movements; AMOUNT: minor-unit amount. */
+  limit: string;
+  /** Left after this movement; `null` when it could not be read right now. */
+  remaining: string | null;
+  /** Merchant API only: the allowance covered part of the amount, the fee is on the rest. */
+  partial?: boolean;
+}
+/** Why a fee applies (merchant API quotes). */
+export interface WalletFeeDecision {
+  appliedRuleKey: string | null;
+  /** The rule's name as set in the panel (customer-facing text); `null` = default fee schedule. */
+  appliedRuleName: string | null;
+  resultKind: WalletFeeResultKindValue | null;
+  /** The default schedule's fee without the rule. */
+  tariffFee: string | null;
+  /** Signed fee quote (with `endUserId`, valid 10 minutes): send it back to `initiate*`. */
+  feeQuoteToken: string | null;
+  allowance: WalletFeeAllowance | null;
+}
+export interface WalletFeeQuote extends WalletFeeDecision {
+  feeAmount: string;
+  constantPart: string;
+  percentagePart: string;
+  percentageBps: number | string;
+  expenseAmount: string;
+  taxLegs: Array<{ taxType: string; rateBps: number | string; amount: string }>;
+  taxTotal: string;
+  totalCharge: string;
+  scheduleVersionId: string | null;
+  appliedTimeKey: string | null;
+  appliedThreshold: string | null;
+  clamp: WalletFeeClampValue | null;
+  /**
+   * Card top-up quote (`TOPUP_CARD`) only: `true` when fee + tax is not less
+   * than the amount, so a top-up of this amount is refused (422
+   * `WALLET_TOPUP_AMOUNT_TOO_LOW`). `false` for every other movement; absent
+   * on a gateway that does not send it yet (read it as `false`).
+   */
+  amountTooLow?: boolean;
+  [key: string]: unknown;
+}
+/** Quote of a wallet transfer, IBAN transfer or bank withdrawal. */
+export interface WalletTransferQuote extends WalletFeeDecision {
+  feeTotal: string;
+  taxTotal: string;
+  totalCharge: string;
+  requiredAmount: string;
+  scheduleVersionId: string;
+  sourceBalance: string;
+  sufficientBalance: boolean;
+  limitBlocked: boolean;
+  [key: string]: unknown;
+}
+/** Fee fields of an operation (`operations.get`, `operations.list`). */
+export interface WalletOperationFeeFields {
+  operationType: WalletOperationTypeValue | string;
+  feeTotal: string;
+  taxTotal: string;
+  totalCharge: string;
+  initiationChannel: WalletInitiationChannelValue | null;
+  /** The applied fee rule's name; `null` = default fee schedule. */
+  feeRuleName: string | null;
+  feeResultKind: WalletFeeResultKindValue | null;
+  [key: string]: unknown;
+}
+/** Fee fields of a bulk payout preview (amounts in minor units). */
+export interface WalletBulkPayoutFeePreview {
+  feeTotalMinor: string;
+  taxTotalMinor: string;
+  /** Amounts + fees + taxes; approval is refused (422 `WALLET_BULK_INSUFFICIENT_FUNDS`) when the balance is lower. */
+  requiredAmountMinor: string;
+  shortfallMinor: string;
+}
+/** `data` of the `wallet.topup.completed` webhook: fee and tax of a bank transfer top-up. */
+export interface WalletTopupCompletedFeeFields {
+  feeTotal?: string;
+  taxTotal?: string;
+  /** Credited to the wallet: amount − fee − tax. */
+  netAmount?: string;
+}
+/** Fee fields of a customer portal quote (no rule key, no internal cost). */
+export interface WalletPortalFeeDecision {
+  appliedRuleName: string | null;
+  feeReason: WalletFeeReasonValue | null;
+  feeQuoteToken: string | null;
+  allowance: Omit<WalletFeeAllowance, 'partial'> | null;
+}
 
 /** A per-field check of a route (pattern, string length, value set, integer range, list). */
 export interface WalletFieldRule {
@@ -3532,10 +3783,28 @@ export interface WalletEmployeeOffboardRow {
 }
 export interface WalletQuoteFeesRequest {
   programId: string;
-  operationType: string;
+  operationType: WalletFeeOperationTypeValue | string;
   currency: string;
   amount: WalletAmount;
   at?: string;
+  /** The customer: fee rules for this customer apply and the answer carries `feeQuoteToken`. */
+  endUserId?: string;
+  /** IBAN transfer / bank withdrawal. */
+  rail?: WalletFeeRailValue;
+  /** Wallet-to-wallet transfer. */
+  recipientType?: WalletFeeRecipientTypeValue;
+  /** The business paid (payment at a business). */
+  merchantEndUserId?: string;
+  /**
+   * Card spending (`operationType` `CARD_AUTH`) only: the merchant's 4-digit
+   * category code. Left out, a fee rule that looks at it does not apply; with
+   * another `operationType` the gateway refuses it (400 `WALLET_VALIDATION`).
+   */
+  merchantCode?: string;
+  /** Card spending (`CARD_AUTH`) only: where the card was used. */
+  spendRegion?: WalletFeeSpendRegionValue;
+  /** Card spending (`CARD_AUTH`) only: how the card was used. */
+  cardEntryMode?: WalletFeeCardEntryModeValue;
 }
 export interface WalletW2WQuoteRequest {
   /** The end user who owns `sourceWalletAccountId`. */
@@ -3548,7 +3817,10 @@ export interface WalletW2WQuoteRequest {
   paymentPurpose?: string;
 }
 export interface WalletOtpOptions {
+  /** Older binding to the quoted fee schedule; prefer `feeQuoteToken`. */
   scheduleVersionId?: string;
+  /** `feeQuoteToken` of the quote shown to the customer: holds that fee. */
+  feeQuoteToken?: string;
   otpDestination?: string;
   otpChannel?: WalletOtpChannelValue;
   locale?: string;
@@ -3701,18 +3973,18 @@ export class WalletCorporate {
   offboardEmployees(corporateAccountId: string, rows: WalletEmployeeOffboardRow[], options: { reason?: string } | undefined, idempotencyKey: string): Promise<JsonObject>;
 }
 export class WalletFees {
-  quote(request: WalletQuoteFeesRequest): Promise<JsonObject>;
+  quote(request: WalletQuoteFeesRequest): Promise<WalletFeeQuote>;
 }
 export class WalletTransfers {
-  quoteW2W(request: WalletW2WQuoteRequest): Promise<JsonObject>;
+  quoteW2W(request: WalletW2WQuoteRequest): Promise<WalletTransferQuote>;
   initiateW2W(request: WalletW2WInitiateRequest, idempotencyKey: string): Promise<JsonObject>;
   completeW2W(operationId: string, request: WalletCompleteRequest, idempotencyKey: string): Promise<JsonObject>;
-  quoteW2Iban(request: WalletIbanQuoteRequest): Promise<JsonObject>;
+  quoteW2Iban(request: WalletIbanQuoteRequest): Promise<WalletTransferQuote>;
   initiateW2Iban(request: WalletIbanInitiateRequest, idempotencyKey: string): Promise<JsonObject>;
   completeW2Iban(operationId: string, request: WalletCompleteRequest, idempotencyKey: string): Promise<JsonObject>;
 }
 export class WalletWithdrawals {
-  quote(request: WalletIbanQuoteRequest): Promise<JsonObject>;
+  quote(request: WalletIbanQuoteRequest): Promise<WalletTransferQuote>;
   initiate(request: WalletIbanInitiateRequest, idempotencyKey: string): Promise<JsonObject>;
   complete(operationId: string, request: WalletCompleteRequest, idempotencyKey: string): Promise<JsonObject>;
   get(operationId: string): Promise<JsonObject>;
@@ -3997,6 +4269,8 @@ export interface WalletPortalW2WQuoteRequest {
 }
 export interface WalletPortalW2WInitiateRequest extends WalletPortalW2WQuoteRequest {
   scheduleVersionId?: string;
+  /** `feeQuoteToken` of the quote shown to the customer: holds that fee. */
+  feeQuoteToken?: string;
   locale?: string;
 }
 export interface WalletPortalCompleteRequest {
@@ -4056,7 +4330,8 @@ export class WalletPortalClient {
   getOperationReceipt(operationId: string): Promise<JsonObject>;
   startCardTopup(request: WalletPortalCardTopupRequest, idempotencyKey: string): Promise<JsonObject>;
   getTopup(operationId: string): Promise<JsonObject>;
-  quoteW2W(request: WalletPortalW2WQuoteRequest): Promise<JsonObject>;
+  /** Fee fields: `appliedRuleName`, `feeReason`, `feeQuoteToken` (send it back to `initiateW2W`), `allowance`. */
+  quoteW2W(request: WalletPortalW2WQuoteRequest): Promise<WalletPortalFeeDecision & JsonObject>;
   initiateW2W(request: WalletPortalW2WInitiateRequest, idempotencyKey: string): Promise<JsonObject>;
   completeW2W(operationId: string, request: WalletPortalCompleteRequest, idempotencyKey: string): Promise<JsonObject>;
   /** Wallet password + a code bound to the operation. Key: 8-100 of `[A-Za-z0-9_-]`. */
