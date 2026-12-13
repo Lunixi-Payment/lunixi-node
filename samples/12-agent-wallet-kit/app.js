@@ -18,6 +18,7 @@ const { createAgentMcpRouter } = require('./agent-mcp');
 const { createWalletTools } = require('./wallet-tools');
 const { createMyAgentsRouter } = require('./my-agents');
 const { createOperatorRouter } = require('./operator');
+const { createBrowserScreensRouter } = require('./browser-screens');
 const { reply, errorAnswer } = require('./http-helpers');
 
 function createWalletKitApp({ lunixi, wallet, records, prompts, publicHost, rpId, authenticateUser, authenticateOperator, log }) {
@@ -43,6 +44,7 @@ function createWalletKitApp({ lunixi, wallet, records, prompts, publicHost, rpId
   });
   app.use('/me/agents', createConsentRouter({ lunixi, records, publicHost, rpId }));
   app.use('/me', createMyAgentsRouter({ lunixi, records, prompts }));
+  app.use('/me', createBrowserScreensRouter({ lunixi }));
 
   app.use('/ops', async (req, res, next) => {
     try {

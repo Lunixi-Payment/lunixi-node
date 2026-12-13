@@ -81,6 +81,8 @@ test('analyze sends a generated requestNonce, or the caller\'s own', async () =>
 
   await identity.analyzeSync({ paymentId: 'pay_1', requestNonce: 'nonce-fixture-1' });
   assert.equal(bodyOf(calls[2]).requestNonce, 'nonce-fixture-1');
+  await identity.analyzeSync({ paymentId: 'pay_1', telemetry: { agentSignals: { schemaVersion: 1 } } });
+  assert.deepEqual(bodyOf(calls[3]).telemetry, { agentSignals: { schemaVersion: 1 } });
   await assert.rejects(identity.analyzeSync({ requestNonce: '' }), /requestNonce must be/);
   await assert.rejects(identity.analyzeSync({ requestNonce: '   ' }), /requestNonce must be/);
   await assert.rejects(identity.analyzeSync({ requestNonce: 'n'.repeat(201) }), /requestNonce must be/);

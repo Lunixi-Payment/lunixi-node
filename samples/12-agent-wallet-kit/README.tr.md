@@ -23,6 +23,7 @@ uydurmadır.
 | `agent-mcp.js`, `wallet-tools.js` | `POST /mcp`: `guardAgentTool` arkasında `wallet_balance`, `wallet_transfer`, `wallet_iban_payout`, `wallet_top_up` araçları |
 | `passkey-prompts.js` | Araçların passkey kancası: onay metninin kullanıcıyı beklediği ve onayın geri geldiği yer |
 | `my-agents.js` | Kullanıcının agent'ları, açık oturumları, tek oturumu kapatma, tek belgeyi iptal, hepsini kaldırma; bekleyen onaylar |
+| `browser-screens.js` | `POST /me/screens/check`: cüzdanın kendi web ekranları Web SDK'nın etkileşim izini (`Lunixi.identity.agentSignals.snapshot()`) gönderir, sunucu bunu `identity.analyzeSync` çağrısının `telemetry.agentSignals` alanında iletir; yanıttaki `agent` bloğu sayfayı bir agent'ın doldurup doldurmadığını söyler |
 | `operator.js` | Acil durdurmayı açma / kapama, kesinleşmiş ayırmanın makbuzu, kullanıcının agent işlemleri |
 | `agent-records.js` | Cüzdanın tuttukları: belge → kullanıcı (agent girişi için), oturum belirtecinin özeti → oturum, işlem → ayırma |
 | `app.js`, `server.js`, `http-helpers.js`, `agent-proof.js` | Bağlantılar; `server.js` iki uydurma kullanıcıyla çalıştırır |

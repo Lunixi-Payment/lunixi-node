@@ -24,7 +24,7 @@ const CONFIRMATION_KEYS = '/api/v1/identity/agent-confirmation-keys';
  */
 const IDENTITY_ANALYZE_FIELDS = freeze([
   'subjectType', 'subjectId', 'productContext', 'integrationMode', 'customer', 'device',
-  'session', 'source', 'account', 'metadata', 'paymentId', 'requestNonce',
+  'session', 'source', 'account', 'metadata', 'paymentId', 'requestNonce', 'telemetry',
 ]);
 
 /**

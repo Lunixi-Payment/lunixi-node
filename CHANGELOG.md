@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.0 — 2026-12-13
+
+- `identity` analysis (`analyzeSync` / `analyze`) accepts `telemetry` (an object, forwarded as given). Put the interaction trace the Web SDK returns from `Lunixi.identity.agentSignals.snapshot()` in `telemetry.agentSignals` when your server requests the analysis, so the answer's `agent` block is filled for pages that do not call `analyze()` in the browser. `IDENTITY_ANALYZE_FIELDS` gains `telemetry`.
+
 ## 2.8.0 — 2026-12-09
 
 - New `identity.agentMandates.search({ subjectRef, status?, issuerId?, limit?, cursor? })`: every mandate one customer granted (delegated mandates of the same customer included), newest first, in the same page shape as `agentMandates.list`. The customer reference travels in the request body (`POST /api/v1/identity/agent-mandates/search`), never in a URL. `subjectRef` is checked like `revokeAll`; other fields are refused before sending. New `IDENTITY_AGENT_MANDATE_SEARCH_FIELDS` and route `searchAgentMandates`. Backend not live yet.

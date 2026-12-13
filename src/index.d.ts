@@ -8791,6 +8791,11 @@ export interface IdentityAnalyzeRequest {
   /** accountId, accountKey, counterpartyAccountId: links the result across accounts. */
   account?: JsonObject;
   metadata?: JsonObject;
+  /**
+   * Interaction context, forwarded as given. `telemetry.agentSignals` carries the trace the Web SDK returns from
+   * `Lunixi.identity.agentSignals.snapshot()` when your server requests the analysis.
+   */
+  telemetry?: JsonObject;
   paymentId?: string;
   /**
    * Replay-protection nonce, 1-200 characters. Without it the SDK generates a

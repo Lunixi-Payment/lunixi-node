@@ -21,6 +21,7 @@ Every user id, account, wallet number, IBAN, host and amount in it is made up.
 | `agent-mcp.js`, `wallet-tools.js` | `POST /mcp`: the tools `wallet_balance`, `wallet_transfer`, `wallet_iban_payout`, `wallet_top_up` behind `guardAgentTool` |
 | `passkey-prompts.js` | The passkey hook of the tools: where the statement waits for the user and where the assertion comes back |
 | `my-agents.js` | The user's agents, open sessions, log one out, revoke one, remove all; the user's pending confirmations |
+| `browser-screens.js` | `POST /me/screens/check`: the wallet's own web screens send the Web SDK's interaction trace (`Lunixi.identity.agentSignals.snapshot()`), the server forwards it in `telemetry.agentSignals` of `identity.analyzeSync`; the answer's `agent` block says whether an agent drove the page |
 | `operator.js` | Emergency stop on / off, receipt of a committed hold, a user's agent operations |
 | `agent-records.js` | What the wallet keeps: mandate → user (for the agent login), session token hash → session, operation → reservation |
 | `app.js`, `server.js`, `http-helpers.js`, `agent-proof.js` | Wiring; `server.js` runs it with two made-up users |
