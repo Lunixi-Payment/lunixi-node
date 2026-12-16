@@ -590,7 +590,7 @@ const WALLET_ROUTES = freeze({
   // Operations
   listOperations: {
     method: 'GET', path: '/api/v1/wallet/operations', idempotencyKey: false,
-    query: ['endUserId', 'walletAccountId', 'status', 'operationType', 'destinationWalletAccountId', ...PAGE_QUERY],
+    query: ['endUserId', 'walletAccountId', 'status', 'operationType', 'destinationWalletAccountId', 'participantWalletAccountId', ...PAGE_QUERY],
   },
   getOperation: { method: 'GET', path: '/api/v1/wallet/operations/:operationId', idempotencyKey: false },
   getOperationReceipt: { method: 'GET', path: '/api/v1/wallet/operations/:operationId/receipt', idempotencyKey: false },

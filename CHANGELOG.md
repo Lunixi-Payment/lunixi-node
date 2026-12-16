@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.12.0 — 2026-12-16
+
+- Wallet operations: new list filter `participantWalletAccountId` on `GET /api/v1/wallet/operations` returns the operations whose source OR destination account is that account, both directions in one list, newest first, with one `nextCursor`; a transfer between the same account is returned once. Read the direction from each row's `sourceWalletAccountId` / `destinationWalletAccountId`.
+- Wallet operations: `participantWalletAccountId` cannot be combined with `endUserId`, `walletAccountId` or `destinationWalletAccountId` (400 `WALLET_VALIDATION`); those filters keep their one-sided meaning.
+- Wallet customer portal: `me/operations` (and its export) now lists the operations the customer received as well as sent; a received row appears once its money has moved (`COMPLETED`, `REVERSING`, `REVERSED`), carries `direction: "INCOMING"` and only `id`, `operationType`, `status`, `destinationWalletAccountId`, `asset`, `amount`, `paymentPurpose`, `createdAt`, `updatedAt`.
+
 ## 2.11.0 — 2026-12-16
 
 - Breaking (wallet payments): `basketItems` is now required on wallet payment requests (`POST /api/v1/wallet/payments/buy`) and on collections by payment code (`POST /api/v1/wallet/collect`); a call without a basket is refused before it is sent, and the gateway answers it with 400 `payment.order.field_required` and books nothing.

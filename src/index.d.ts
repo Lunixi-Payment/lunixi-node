@@ -3852,6 +3852,8 @@ export interface WalletOperationFilters extends WalletPageFilters {
   status?: string;
   operationType?: string;
   destinationWalletAccountId?: string;
+  /** Operations whose source OR destination account is this account, newest first, one cursor. Not with `endUserId`, `walletAccountId` or `destinationWalletAccountId`. */
+  participantWalletAccountId?: string;
 }
 export interface WalletCardTopupRequest {
   creditWalletAccountId: string;
