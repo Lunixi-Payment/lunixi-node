@@ -22,6 +22,7 @@ const {
   paginate,
   requireEndUserIp,
 } = require('./wallet-request');
+const { checkWalletBasket } = require('./wallet-basket');
 const { WalletCustomerTokens, toCustomerSessionError } = require('./wallet-customer-tokens');
 const { WalletPortalClient } = require('./wallet-portal-client');
 
@@ -319,6 +320,7 @@ class WalletWithdrawals {
 class WalletOperations {
   constructor(call) { this.call = call; }
 
+  /** List rows carry the basket summary only: `orderDescription`, `basketItemCount`. */
   async list(filters = {}) {
     return toPage(await this.call('listOperations', { query: filters }));
   }
@@ -327,7 +329,7 @@ class WalletOperations {
     yield* paginate((pageFilters) => this.list(pageFilters), filters);
   }
 
-  /** `{ operation, history }` */
+  /** `{ operation, history }`; `operation` carries the basket as `payments.get` does. */
   async get(operationId) {
     return unwrap(await this.call('getOperation', { operationId }));
   }
@@ -380,7 +382,11 @@ class WalletTopups {
 class WalletPayments {
   constructor(call) { this.call = call; }
 
-  /** Asks the buyer (by wallet number or phone) to pay; approve with `approve()`. */
+  /**
+   * Asks the buyer (by wallet number or phone) to pay; approve with `approve()`.
+   * `basketItems` is required (at least one item, prices adding up to
+   * `amount`); `orderDescription` is the order title the buyer sees.
+   */
   async request(request, idempotencyKey) {
     return unwrap(await this.call('requestPayment', {}, request, idempotencyKey));
   }
@@ -389,12 +395,20 @@ class WalletPayments {
     return unwrap(await this.call('approvePayment', { operationId }, request, idempotencyKey));
   }
 
-  /** Collects with the payment code the buyer shows (customer-presented). */
+  /**
+   * Collects with the payment code the buyer shows (customer-presented).
+   * `basketItems` is required: the lines of the till receipt, prices adding up
+   * to `amount`. A basket error is answered before the code is used up.
+   */
   async collect(request, idempotencyKey) {
     return unwrap(await this.call('collectByCode', {}, request, idempotencyKey));
   }
 
-  /** `{ operation, history }` */
+  /**
+   * `{ operation, history }`. `operation` carries `basketItems` (with
+   * `lineNo`), `orderDescription`, `basketItemCount` and `basketDigest`; all
+   * four are `null` without a basket.
+   */
   async get(operationId) {
     return unwrap(await this.call('getPayment', { operationId }));
   }
@@ -410,7 +424,11 @@ class WalletQr {
     this.call = call;
   }
 
-  /** Static QR codes carry no amount; dynamic ones require it. */
+  /**
+   * Static QR codes carry no amount; dynamic ones require it. A
+   * `MERCHANT_DYNAMIC` QR requires `basketItems` (kept with the QR and copied to
+   * the payment); the other types refuse a basket.
+   */
   async create(request, idempotencyKey) {
     return unwrap(await this.call('createQr', {}, request, idempotencyKey));
   }
@@ -637,6 +655,7 @@ function checkBody(routeName, route, body) {
     plain[listField] = checkRows(`${routeName}.${listField}`, nested, plain[listField]);
   }
   if (plain.customerContact !== undefined) plain.customerContact = checkCustomerContact(routeName, plain);
+  if (allowed.has('basketItems')) plain = checkWalletBasket(routeName, plain);
   return plain;
 }
 

@@ -3881,6 +3881,126 @@ export interface WalletAgentTopupRequest {
   amount: WalletAmount;
   currency: string;
 }
+export const WalletBasketUnit: {
+  readonly PIECE: 'PIECE';
+  readonly KG: 'KG';
+  readonly G: 'G';
+  readonly L: 'L';
+  readonly ML: 'ML';
+  readonly M: 'M';
+  readonly HOUR: 'HOUR';
+  readonly DAY: 'DAY';
+  readonly MONTH: 'MONTH';
+  readonly SERVICE: 'SERVICE';
+};
+export type WalletBasketUnitValue = (typeof WalletBasketUnit)[keyof typeof WalletBasketUnit];
+/** Basket error codes (HTTP 400); nothing is booked. */
+export const WalletBasketErrorCode: {
+  readonly REQUIRED: 'WALLET_BASKET_REQUIRED';
+  readonly INVALID: 'WALLET_BASKET_INVALID';
+  readonly TOTAL_MISMATCH: 'WALLET_BASKET_TOTAL_MISMATCH';
+  readonly TOO_LARGE: 'WALLET_BASKET_TOO_LARGE';
+};
+export type WalletBasketErrorCodeValue = (typeof WalletBasketErrorCode)[keyof typeof WalletBasketErrorCode];
+/** Fields of one wallet basket item. */
+export const WALLET_BASKET_ITEM_FIELDS: {
+  readonly required: readonly ['id', 'name', 'price', 'category1', 'itemType'];
+  readonly optional: readonly string[];
+};
+/** At most 200 items per basket. */
+export const WALLET_BASKET_MAX_ITEMS: 200;
+/** `orderDescription` is at most 140 characters. */
+export const WALLET_ORDER_DESCRIPTION_MAX: 140;
+/** Basket fields of a payment / operation detail (`null` without a basket). */
+export const WALLET_BASKET_DETAIL_FIELDS: readonly ['basketItems', 'orderDescription', 'basketItemCount', 'basketDigest'];
+
+/**
+ * One line of a wallet basket: the card basket item (`id`, `name`, `price`,
+ * `category1`, `itemType`, `category2`, `productCategory`) plus the wallet's
+ * optional fields. Pass a plain object or a card `BasketItem` (without
+ * insurance fields). `price` is the line total in minor units; the prices of a
+ * basket add up to `amount`. Shipping is an item too. Do not put personal data
+ * in the free-text fields.
+ */
+export interface WalletBasketItemInput {
+  /** Your item id (at most 64 characters); the same id may appear on two lines. */
+  id: string;
+  /** At most 256 characters. */
+  name: string;
+  /** Line total, minor units (`unitPrice` × `quantity` − `discountAmount` when `unitPrice` is sent). */
+  price: WalletAmount;
+  category1: string;
+  category2?: string;
+  itemType: BasketItemType;
+  productCategory?: ProductCategory;
+  /** Decimal string, at most 3 fraction digits (`"2"`, `"0.75"`); `"1"` when left out. */
+  quantity?: string;
+  /** `PIECE` when left out. */
+  unit?: WalletBasketUnitValue;
+  /** Price of one unit, minor units. */
+  unitPrice?: WalletAmount;
+  /** Line discount, minor units, already taken off `price`; sent with `unitPrice`. */
+  discountAmount?: WalletAmount;
+  /** VAT rate percentage (`"20"`, `"8.5"`), informational. */
+  vatRate?: string;
+  /** VAT included in `price`, minor units, informational. */
+  vatAmount?: WalletAmount;
+  sku?: string;
+  /** A GTIN (8, 12, 13 or 14 digits) must carry a valid check digit. */
+  barcode?: string;
+  /** Short description (option, size, colour), at most 512 characters. */
+  description?: string;
+  /** https only. */
+  imageUrl?: string;
+  /** https only. */
+  productUrl?: string;
+}
+/** A basket item as the gateway answers it: every field present, `null` when not sent. */
+export interface WalletBasketItemView {
+  /** Line number, from 1, stable for the operation. */
+  lineNo: number;
+  id: string;
+  name: string;
+  price: string;
+  category1: string;
+  category2: string | null;
+  itemType: BasketItemType;
+  productCategory: string | null;
+  quantity: string;
+  unit: WalletBasketUnitValue;
+  unitPrice: string | null;
+  discountAmount: string | null;
+  vatRate: string | null;
+  vatAmount: string | null;
+  sku: string | null;
+  barcode: string | null;
+  description: string | null;
+  imageUrl: string | null;
+  productUrl: string | null;
+}
+/** Basket fields of `operation` in `payments.get` / `operations.get`: all `null` without a basket. */
+export interface WalletBasketDetailFields {
+  basketItems: WalletBasketItemView[] | null;
+  orderDescription: string | null;
+  basketItemCount: number | null;
+  /** SHA-256 (hex) of the basket the buyer approved. */
+  basketDigest: string | null;
+}
+/**
+ * Basket fields of `wallet.payment.completed` / `failed` / `reversed` (under
+ * the delivery's `data`; absent without a basket). A basket larger than 32 KB
+ * is sent as its summary with `basketTruncated: true`: read the items with
+ * `payments.get`. A refund (`wallet.payment.reversed` with `refundId`) carries
+ * the summary only (`orderDescription`, `basketItemCount`, `basketDigest`;
+ * `null` without a basket).
+ */
+export interface WalletPaymentWebhookBasketFields {
+  basketItems?: WalletBasketItemView[];
+  orderDescription?: string | null;
+  basketItemCount?: number | null;
+  basketDigest?: string | null;
+  basketTruncated?: true;
+}
 export interface WalletPaymentRequest {
   buyerWalletNo?: string;
   buyerPhone?: string;
@@ -3892,6 +4012,10 @@ export interface WalletPaymentRequest {
   otpDestination?: string;
   otpChannel?: WalletOtpChannelValue;
   locale?: string;
+  /** At least one item, at most 200; the prices add up to `amount`. */
+  basketItems: Array<WalletBasketItemInput | BasketItem>;
+  /** Order title on the buyer's approval screen, receipt and operation lists (at most 140 characters). */
+  orderDescription?: string;
 }
 export interface WalletPaymentApproveRequest {
   buyerEndUserId: string;
@@ -3907,6 +4031,9 @@ export interface WalletCollectRequest {
   orderRef?: string;
   paymentPurpose?: string;
   locale?: string;
+  /** The lines of the till receipt; the prices add up to `amount`. */
+  basketItems: Array<WalletBasketItemInput | BasketItem>;
+  orderDescription?: string;
 }
 export interface WalletCreateQrRequest {
   qrType: WalletQrTypeValue;
@@ -3918,6 +4045,10 @@ export interface WalletCreateQrRequest {
   amount?: WalletAmount;
   expiresInSeconds?: number;
   metadata?: JsonObject;
+  /** Required on a `MERCHANT_DYNAMIC` QR, refused on the other types; the prices add up to `amount`. */
+  basketItems?: Array<WalletBasketItemInput | BasketItem>;
+  /** `MERCHANT_DYNAMIC` only, with `basketItems`. */
+  orderDescription?: string;
 }
 export interface WalletQrFilters extends WalletPageFilters {
   programId?: string;

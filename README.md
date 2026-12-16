@@ -403,6 +403,43 @@ const done = await wallet.transfers.completeW2W(started.operationId, {
   `wallet.withdrawal.completed`, `*.failed`, `*.reversed`). The wallet fields
   are under the delivery's `data`.
 
+### Basket
+
+`payments.request` and `payments.collect` require `basketItems`: what the buyer
+pays for, line by line. `qr.create` requires it on a `MERCHANT_DYNAMIC` QR (kept
+with the QR and copied to the payment) and refuses it on the other QR types. An
+item is the card basket item (`id`, `name`, `price`, `category1`, `itemType`,
+optional `category2`, `productCategory`; a plain object or a card `BasketItem`)
+plus optional wallet fields: `quantity` (decimal string, at most 3 fraction
+digits), `unit` (`WalletBasketUnit`), `unitPrice`, `discountAmount`, `vatRate`,
+`vatAmount`, `sku`, `barcode`, `description`, `imageUrl`, `productUrl` (https).
+`price` is the line total in minor units, and the prices add up to `amount`;
+shipping is an item too. With `unitPrice`, `price` = `unitPrice` × `quantity` −
+`discountAmount`. At most 200 items. `orderDescription` (at most 140 characters)
+is the order title on the buyer's approval screen, receipt and operation lists.
+
+```js
+const { WalletBasketUnit } = require('@lunixi/node-sdk');
+
+await wallet.payments.request({
+  buyerWalletNo, amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', orderRef,
+  orderDescription: '2 items — Coffee, Shipping',
+  basketItems: [
+    { id: 'COFFEE-250', name: 'Filter Coffee 250 g', price: '3990', category1: 'Food', itemType: 'PHYSICAL', quantity: '2', unitPrice: '1995' },
+    { id: 'SHIPPING', name: 'Shipping', price: '1000', category1: 'Shipping', itemType: 'VIRTUAL', unit: WalletBasketUnit.SERVICE },
+  ],
+}, `wallet-pay-${orderRef}`);
+```
+
+The client checks the fields, formats and total before sending. The gateway
+answers a basket error with 400 and books nothing (`WalletBasketErrorCode`:
+`REQUIRED`, `INVALID`, `TOTAL_MISMATCH`, `TOO_LARGE`). `payments.get` and
+`operations.get` return the basket on `operation`: `basketItems` (each with
+`lineNo`), `orderDescription`, `basketItemCount`, `basketDigest` (all `null`
+without a basket); lists carry `orderDescription` and `basketItemCount`. The
+`wallet.payment.*` webhooks carry the basket; above 32 KB only the summary with
+`basketTruncated: true` (read the items with `payments.get`).
+
 ### Fee rules
 
 Fee rules: quote with the customer (`endUserId`, and `rail` / `recipientType` / `merchantEndUserId` when the rule depends on them) and show the fee with its reason: `appliedRuleName` (the name you gave the rule in the panel, customer-facing), `resultKind` and the remaining free allowance (`allowance`: `unit`, `period`, `limit`, `remaining`). Send the quote's `feeQuoteToken` back when starting the operation: if the fee changed before the customer confirmed (a rule or schedule changed, the allowance was used, or the token is older than 10 minutes), the gateway refuses the start (400 `WALLET_VALIDATION` "… re-quote required", or `WALLET_INTEGRITY_INVALID` for an altered token) and no money moves. Quote again, show the new fee and ask the customer to confirm again with a new key; never retry silently. Operations carry `initiationChannel`, `feeRuleName` and `feeResultKind`.

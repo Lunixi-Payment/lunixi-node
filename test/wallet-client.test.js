@@ -22,6 +22,10 @@ const {
   WalletCardFeeStatus,
   WALLET_BULK_INSUFFICIENT_FUNDS_DETAIL_FIELDS,
   walletFeeRefundMovement,
+  WalletBasketUnit,
+  WalletBasketErrorCode,
+  WALLET_BASKET_ITEM_FIELDS,
+  BasketItem,
   ConfigurationError,
   ApiError,
 } = require('../src');
@@ -126,6 +130,11 @@ const W2W = { endUserId: ID.endUser, sourceWalletAccountId: ID.account, destinat
 const IBAN = { endUserId: ID.endUser, sourceWalletAccountId: ID.account, beneficiaryName: 'Ayşe Yılmaz', iban: 'TR330006100519786457841326', amount: '50000', currency: 'TRY' };
 const COMPLETE = { endUserId: ID.endUser, integrityHash: HEX, nonce: NONCE, otpCode: '123456' };
 const SESSION_TARGET = { programId: ID.program, externalCustomerId: 'cust-1', clientInstanceId: 'wp-7f3c9a1e2b4d' };
+/** A 49.90 basket: two coffees by unit price and a shipping line. */
+const BASKET = [
+  { id: 'KHV-250', name: 'Filtre Kahve 250 g', price: '3990', category1: 'Gıda', itemType: 'PHYSICAL', quantity: '2', unit: 'PIECE', unitPrice: '1995', vatRate: '1' },
+  { id: 'KARGO', name: 'Kargo', price: '1000', category1: 'Kargo', itemType: 'VIRTUAL', unit: 'SERVICE' },
+];
 
 /** One valid call for every public method of every wallet sub-client. */
 const INVOCATIONS = {
@@ -172,12 +181,12 @@ const INVOCATIONS = {
   'topups.get': (w) => w.topups.get(ID.operation),
   'topups.refund': (w) => w.topups.refund(ID.operation, { reason: 'customer request', requesterPrincipal: 'ops-1', approverPrincipal: 'ops-2' }),
   'topups.agent': (w) => w.topups.agent({ agentId: ID.agent, creditWalletAccountId: ID.account, amount: '10000', currency: 'TRY' }, 'agent-topup-1'),
-  'payments.request': (w) => w.payments.request({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', orderRef: 'ord-1' }, 'pay-req-1'),
+  'payments.request': (w) => w.payments.request({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', orderRef: 'ord-1', basketItems: BASKET, orderDescription: '2 items' }, 'pay-req-1'),
   'payments.approve': (w) => w.payments.approve(ID.operation, { buyerEndUserId: ID.endUser, integrityHash: HEX, nonce: NONCE }, 'pay-approve-1'),
-  'payments.collect': (w) => w.payments.collect({ code: 'CPM123456', amount: '4990', currency: 'TRY' }, 'pay-collect-1'),
+  'payments.collect': (w) => w.payments.collect({ code: 'CPM123456', amount: '4990', currency: 'TRY', basketItems: BASKET }, 'pay-collect-1'),
   'payments.get': (w) => w.payments.get(ID.operation),
   'payments.getCommission': (w) => w.payments.getCommission(ID.business),
-  'qr.create': (w) => w.qr.create({ qrType: WalletQrType.MERCHANT_DYNAMIC, currency: 'TRY', amount: '4990', expiresInSeconds: 600, metadata: {} }, 'qr-create-1'),
+  'qr.create': (w) => w.qr.create({ qrType: WalletQrType.MERCHANT_DYNAMIC, currency: 'TRY', amount: '4990', expiresInSeconds: 600, metadata: {}, basketItems: BASKET }, 'qr-create-1'),
   'qr.list': (w) => w.qr.list({ qrType: 'MERCHANT_STATIC' }),
   'qr.iterate': async (w) => { for await (const item of w.qr.iterate()) void item; },
   'qr.get': (w) => w.qr.get(ID.qr),
@@ -429,5 +438,66 @@ test('fee rules: card fee status, bulk shortfall details and fee refund purpose'
     () => client.wallet.bulkPayouts.approve(ID.batch, { approve: true }),
     (error) => error instanceof ApiError && error.statusCode === 422 && error.code === 'WALLET_BULK_INSUFFICIENT_FUNDS'
       && error.response.details.shortfallMinor === '310',
+  );
+});
+
+test('basket: payments, collect and a merchant dynamic QR send the items the gateway validates', async () => {
+  const { client, calls } = makeClient();
+  const w = client.wallet;
+  const card = new BasketItem({ id: 'KUPA-01', name: 'Kupa', price: '4990', category1: 'Ev', itemType: BasketItem.TYPE_PHYSICAL });
+  await w.payments.request({ buyerPhone: '+905301234567', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', basketItems: [card], orderDescription: 'Kupa' }, 'b-1');
+  await w.payments.collect({ code: 'CPM123456', amount: '4990', currency: 'TRY', basketItems: BASKET }, 'b-2');
+  await w.qr.create({ qrType: WalletQrType.MERCHANT_DYNAMIC, currency: 'TRY', amount: '4990', basketItems: BASKET }, 'b-3');
+  await w.qr.create({ qrType: WalletQrType.MERCHANT_STATIC, currency: 'TRY' }, 'b-4');
+  const bodies = calls.map((call) => JSON.parse(call.body));
+  assert.deepEqual(bodies[0].basketItems, [{ id: 'KUPA-01', name: 'Kupa', price: '4990', category1: 'Ev', itemType: 'PHYSICAL' }]);
+  assert.equal(bodies[0].orderDescription, 'Kupa');
+  assert.deepEqual(bodies[1].basketItems, BASKET);
+  assert.deepEqual(bodies[2].basketItems, BASKET);
+  assert.equal(bodies[3].basketItems, undefined);
+});
+
+test('basket: local checks fail before anything is sent', async () => {
+  const { client, calls } = makeClient();
+  const w = client.wallet;
+  const pay = { buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER' };
+  const item = BASKET[1];
+  const cases = [
+    [() => w.payments.request(pay, 'k'), /requires basketItems/],
+    [() => w.payments.collect({ code: 'CPM123456', amount: '4990', currency: 'TRY' }, 'k'), /requires basketItems/],
+    [() => w.payments.request({ ...pay, basketItems: [] }, 'k'), /non-empty array/],
+    [() => w.payments.request({ ...pay, basketItems: Array.from({ length: 201 }, () => ({ ...item, price: '1' })) }, 'k'), /at most 200/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: '4990', insuranceCategory: 'TRAVEL' }] }, 'k'), /does not accept insuranceCategory/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: '4990', category1: '' }] }, 'k'), /requires category1/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: 4990 }] }, 'k'), /minor units/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: '4990', vatAmount: '1.5' }] }, 'k'), /minor units/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: '4990', itemType: 'SERVICE' }] }, 'k'), /itemType/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: '4990', unit: 'BOX' }] }, 'k'), /unit must be one of/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: '4990', quantity: '0' }] }, 'k'), /quantity/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: '4990', quantity: '1.2345' }] }, 'k'), /quantity/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: '4990', vatRate: '120' }] }, 'k'), /vatRate/],
+    [() => w.payments.request({ ...pay, basketItems: BASKET, orderDescription: 'x'.repeat(141) }, 'k'), /orderDescription/],
+    [() => w.payments.request({ ...pay, basketItems: [{ ...item, price: '4000' }] }, 'k'), /add up to 4000, not to amount 4990/],
+    [() => w.qr.create({ qrType: WalletQrType.MERCHANT_DYNAMIC, currency: 'TRY', amount: '4990' }, 'k'), /requires basketItems/],
+    [() => w.qr.create({ qrType: WalletQrType.P2P_DYNAMIC, currency: 'TRY', amount: '4990', basketItems: BASKET }, 'k'), /only with qrType MERCHANT_DYNAMIC/],
+    [() => w.qr.create({ qrType: WalletQrType.MERCHANT_STATIC, currency: 'TRY', orderDescription: 'x' }, 'k'), /only with qrType MERCHANT_DYNAMIC/],
+  ];
+  for (const [run, message] of cases) {
+    await assert.rejects(run, (error) => error instanceof ConfigurationError && message.test(error.message), String(message));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('basket: values follow the gateway', async () => {
+  assert.deepEqual(Object.values(WalletBasketUnit), ['PIECE', 'KG', 'G', 'L', 'ML', 'M', 'HOUR', 'DAY', 'MONTH', 'SERVICE']);
+  assert.deepEqual(Object.values(WalletBasketErrorCode), ['WALLET_BASKET_REQUIRED', 'WALLET_BASKET_INVALID', 'WALLET_BASKET_TOTAL_MISMATCH', 'WALLET_BASKET_TOO_LARGE']);
+  assert.deepEqual([...WALLET_BASKET_ITEM_FIELDS.required], ['id', 'name', 'price', 'category1', 'itemType']);
+  assert.ok(WALLET_ROUTES.requestPayment.required.includes('basketItems'));
+  assert.ok(WALLET_ROUTES.collectByCode.required.includes('basketItems'));
+  assert.ok(WALLET_ROUTES.createQr.optional.includes('basketItems'));
+  const { client } = makeClient(() => jsonResponse(400, { code: 'WALLET_BASKET_TOTAL_MISMATCH', message: 'basketItems: sum of item prices must equal amount' }));
+  await assert.rejects(
+    () => client.wallet.payments.request({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', basketItems: BASKET }, 'k-basket'),
+    (error) => error instanceof ApiError && error.code === WalletBasketErrorCode.TOTAL_MISMATCH,
   );
 });

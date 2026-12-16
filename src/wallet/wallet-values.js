@@ -348,6 +348,62 @@ const WALLET_CUSTOMER_CONTACT_FIELDS = freeze(['email']);
 const WALLET_CUSTOMER_CONTACT_EMAIL_MAX = 160;
 
 /**
+ * Wallet basket (`basketItems`): what the buyer pays for, line by line. Required
+ * on `payments.request` and `payments.collect`, and on `qr.create` for a
+ * `MERCHANT_DYNAMIC` QR (refused on the other QR types). An item is the card
+ * basket item (`id`, `name`, `price`, `category1`, `itemType`, optional
+ * `category2`, `productCategory`) plus optional wallet fields. `price` is the
+ * line total in minor units and the prices add up to `amount`; shipping is an
+ * item too.
+ */
+const WALLET_BASKET_ITEM_FIELDS = freeze({
+  required: freeze(['id', 'name', 'price', 'category1', 'itemType']),
+  optional: freeze([
+    'category2', 'productCategory', 'quantity', 'unit', 'unitPrice', 'discountAmount',
+    'vatRate', 'vatAmount', 'sku', 'barcode', 'description', 'imageUrl', 'productUrl',
+  ]),
+});
+/** Minor-unit amount fields of a basket item (canonical non-negative digit strings). */
+const WALLET_BASKET_AMOUNT_FIELDS = freeze(['price', 'unitPrice', 'discountAmount', 'vatAmount']);
+/** `unit` of a basket item; `PIECE` when left out. */
+const WalletBasketUnit = freeze({
+  PIECE: 'PIECE',
+  KG: 'KG',
+  G: 'G',
+  L: 'L',
+  ML: 'ML',
+  M: 'M',
+  HOUR: 'HOUR',
+  DAY: 'DAY',
+  MONTH: 'MONTH',
+  SERVICE: 'SERVICE',
+});
+/** Error codes of the basket (HTTP 400). Nothing is booked. */
+const WalletBasketErrorCode = freeze({
+  /** No `basketItems` where they are required. */
+  REQUIRED: 'WALLET_BASKET_REQUIRED',
+  /** An item or `orderDescription` is malformed, or a basket was sent on a QR type that takes none. */
+  INVALID: 'WALLET_BASKET_INVALID',
+  /** The item prices do not add up to `amount`. */
+  TOTAL_MISMATCH: 'WALLET_BASKET_TOTAL_MISMATCH',
+  /** More than 200 items, or the basket is larger than 128 KB. */
+  TOO_LARGE: 'WALLET_BASKET_TOO_LARGE',
+});
+const WALLET_BASKET_MAX_ITEMS = 200;
+/** `orderDescription`: the order title on the buyer's approval screen, receipt and operation lists (sent with `basketItems` only). */
+const WALLET_ORDER_DESCRIPTION_MAX = 140;
+/** `quantity`: a decimal string with at most 3 fraction digits (`"2"`, `"0.75"`); `"1"` when left out. */
+const WALLET_BASKET_QUANTITY_PATTERN = /^(0|[1-9][0-9]{0,6})(\.[0-9]{1,3})?$/;
+/** `vatRate`: a percentage string between 0 and 100 (`"20"`, `"8.5"`), informational. */
+const WALLET_BASKET_VAT_RATE_PATTERN = /^(0|[1-9][0-9]?|100)(\.[0-9]{1,2})?$/;
+/**
+ * Basket fields of a payment or operation detail (`payments.get`,
+ * `operations.get`): all four are `null` on an operation without a basket.
+ * Lists carry `orderDescription` and `basketItemCount` only.
+ */
+const WALLET_BASKET_DETAIL_FIELDS = freeze(['basketItems', 'orderDescription', 'basketItemCount', 'basketDigest']);
+
+/**
  * Per-field checks of the customer session routes, run before sending (the
  * gateway DTO rules). `trim`: the gateway trims the value, so the SDK sends it
  * trimmed. Strings only; lengths are UTF-16 code units, as the gateway counts.
@@ -562,8 +618,8 @@ const WALLET_ROUTES = freeze({
   // Payments to the merchant (Wallet2Buy, payment code)
   requestPayment: {
     method: 'POST', path: '/api/v1/wallet/payments/buy', idempotencyKey: true,
-    required: ['amount', 'currency', 'paymentPurpose'],
-    optional: ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale'],
+    required: ['amount', 'currency', 'paymentPurpose', 'basketItems'],
+    optional: ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription'],
   },
   approvePayment: {
     method: 'POST', path: '/api/v1/wallet/payments/:operationId/approve', idempotencyKey: true,
@@ -571,7 +627,7 @@ const WALLET_ROUTES = freeze({
   },
   collectByCode: {
     method: 'POST', path: '/api/v1/wallet/collect', idempotencyKey: true,
-    required: ['code', 'amount', 'currency'], optional: ['orderRef', 'paymentPurpose', 'locale'],
+    required: ['code', 'amount', 'currency', 'basketItems'], optional: ['orderRef', 'paymentPurpose', 'locale', 'orderDescription'],
   },
   getPayment: { method: 'GET', path: '/api/v1/wallet/payments/:operationId', idempotencyKey: false },
   getBusinessCommission: {
@@ -582,7 +638,8 @@ const WALLET_ROUTES = freeze({
   createQr: {
     method: 'POST', path: '/api/v1/wallet/qr', idempotencyKey: true,
     required: ['qrType', 'currency'],
-    optional: ['targetEndUserId', 'targetExternalCustomerId', 'programId', 'amount', 'expiresInSeconds', 'metadata'],
+    // `basketItems` (with `orderDescription`): required on a MERCHANT_DYNAMIC QR, refused on the others.
+    optional: ['targetEndUserId', 'targetExternalCustomerId', 'programId', 'amount', 'expiresInSeconds', 'metadata', 'basketItems', 'orderDescription'],
   },
   listQr: {
     method: 'GET', path: '/api/v1/wallet/qr', idempotencyKey: false,
@@ -705,6 +762,15 @@ module.exports = {
   WalletCustomerAttachStatus,
   WalletCustomerSessionErrorCode,
   WALLET_CUSTOMER_PASSWORD_POLICY_CODES,
+  WalletBasketUnit,
+  WalletBasketErrorCode,
+  WALLET_BASKET_ITEM_FIELDS,
+  WALLET_BASKET_AMOUNT_FIELDS,
+  WALLET_BASKET_MAX_ITEMS,
+  WALLET_ORDER_DESCRIPTION_MAX,
+  WALLET_BASKET_QUANTITY_PATTERN,
+  WALLET_BASKET_VAT_RATE_PATTERN,
+  WALLET_BASKET_DETAIL_FIELDS,
   WALLET_ROUTES,
   WALLET_AMOUNT_FIELDS,
   WALLET_NESTED_FIELDS,

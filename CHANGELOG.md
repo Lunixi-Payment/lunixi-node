@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.11.0 — 2026-12-16
+
+- Breaking (wallet payments): `basketItems` is now required on wallet payment requests (`POST /api/v1/wallet/payments/buy`) and on collections by payment code (`POST /api/v1/wallet/collect`); a call without a basket is refused before it is sent, and the gateway answers it with 400 `payment.order.field_required` and books nothing.
+- Wallet basket: 1 to 200 items whose `price` values (line totals, minor units) add up to `amount`; shipping is an item too. An item is the card basket item (`id`, `name`, `price`, `category1`, `itemType`, optional `category2`, `productCategory`) plus optional `quantity` (decimal string, at most 3 fraction digits), `unit` (`PIECE`, `KG`, `G`, `L`, `ML`, `M`, `HOUR`, `DAY`, `MONTH`, `SERVICE`), `unitPrice`, `discountAmount`, `vatRate`, `vatAmount`, `sku`, `barcode`, `description`, `imageUrl` and `productUrl` (https only); with `unitPrice`, `price` must equal `unitPrice` × `quantity` − `discountAmount`.
+- Wallet basket: optional `orderDescription` (at most 140 characters, only with `basketItems`) is the order title on the buyer's approval screen, receipt and operation lists.
+- Wallet QR: creating a `MERCHANT_DYNAMIC` QR requires `basketItems` (kept with the QR and copied to the payment); a basket on any other QR type is refused with 400 `WALLET_BASKET_INVALID`.
+- Wallet answers: payment and operation details carry `basketItems` (each item with `lineNo`), `orderDescription`, `basketItemCount` and `basketDigest`, all `null` without a basket; operation lists carry `orderDescription` and `basketItemCount`.
+- Wallet webhooks: `wallet.payment.completed`, `wallet.payment.failed` and `wallet.payment.reversed` carry the basket; a basket larger than 32 KB is sent as its summary (`orderDescription`, `basketItemCount`, `basketDigest`) with `basketTruncated: true`, and a refund carries the summary only.
+- New wallet values: basket units, basket error codes (`WALLET_BASKET_REQUIRED`, `WALLET_BASKET_INVALID`, `WALLET_BASKET_TOTAL_MISMATCH`, `WALLET_BASKET_TOO_LARGE`) and the basket item field list.
+- Wallet basket: the item fields, formats and the total are checked before the call is sent.
+
 ## 2.10.0 — 2026-12-14
 
 - Wallet fee rules: the fee quote takes the customer and the context of the fee rules — optional `endUserId`, `rail` (`FAST`, `EFT`, `HAVALE`), `recipientType` (`PERSONAL`, `BUSINESS`) and `merchantEndUserId`. The answer adds why the fee applies: `appliedRuleKey`, `appliedRuleName` (the rule's name from the panel, fine to show the customer), `resultKind`, `tariffFee` (the default fee without the rule), `clamp` and the customer's remaining free allowance `allowance` (`unit`, `period`, `limit`, `remaining`, `partial`). The wallet-to-wallet, IBAN and bank withdrawal quotes carry the same fields.
