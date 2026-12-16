@@ -414,13 +414,16 @@ class WalletPayments {
   }
 
   /**
-   * Refunds a completed payment in full: the amount, the payer's fee and the
-   * commission go back and the payment becomes `REVERSED`. `amount`,
-   * `currency` and `orderRef` are optional checks against the payment; a
-   * smaller `amount` is refused (422 `WALLET_REFUND_PARTIAL_UNSUPPORTED`).
+   * Refunds a completed payment in full or in part. Without `amount` and
+   * `items` the remaining amount is refunded; `amount` refunds part of it;
+   * `items` (`[{ lineNo, amount?, quantity? }]`, the payment's basket lines)
+   * names the returned products and, without `amount`, sets it to their sum.
+   * The payer's fee, tax and the commission go back in proportion. The payment
+   * stays `COMPLETED` until the last refund, which makes it `REVERSED`.
+   * `currency` and `orderRef` are optional checks against the payment.
    * The key is required and is the refund's identity: after a timeout or a 5xx
    * retry with the same key; a repeat returns the same refund with
-   * `replayed: true`. Send it with the key of a terminal bound to the business
+   * `replayed: true`; a new key is a new refund. Send it with the key of a terminal bound to the business
    * account that received the payment; another business account's key gets 404.
    */
   async refund(operationId, request, idempotencyKey) {

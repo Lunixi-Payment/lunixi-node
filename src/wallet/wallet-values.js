@@ -630,11 +630,11 @@ const WALLET_ROUTES = freeze({
     required: ['code', 'amount', 'currency', 'basketItems'], optional: ['orderRef', 'paymentPurpose', 'locale', 'orderDescription'],
   },
   getPayment: { method: 'GET', path: '/api/v1/wallet/payments/:operationId', idempotencyKey: false },
-  // Full refund of a completed wallet payment (no partial refund). The key is the
-  // refund's identity: retry a timeout or 5xx with the SAME key.
+  // Full or partial refund of a completed wallet payment, optionally per basket
+  // line. The key is the refund's identity: retry a timeout or 5xx with the SAME key.
   refundPayment: {
     method: 'POST', path: '/api/v1/wallet/payments/:operationId/refund', idempotencyKey: true,
-    optional: ['amount', 'currency', 'orderRef', 'reason'],
+    optional: ['amount', 'currency', 'orderRef', 'reason', 'items'],
   },
   getBusinessCommission: {
     method: 'GET', path: '/api/v1/wallet/business-accounts/:businessAccountId/commission', idempotencyKey: false,

@@ -4026,13 +4026,54 @@ export interface WalletPaymentApproveRequest {
   otpCode?: string;
   trustedActionToken?: string;
 }
-/** Optional checks for a full refund; each must match the payment when sent. */
-export interface WalletPaymentRefundRequest {
-  /** Minor units; must equal the paid amount (no partial refund). */
+/** A returned basket line of a wallet payment refund. */
+export interface WalletPaymentRefundItemInput {
+  /** The payment's basket line (`basketItems[].lineNo`). */
+  lineNo: number;
+  /** Minor units refunded for this line; defaults to the line's price share of `quantity`, else its unrefunded rest. */
   amount?: WalletAmount;
+  /** Returned quantity (up to 3 decimals), at most the line's quantity. */
+  quantity?: string;
+}
+/**
+ * A full or partial refund. Without `amount` and `items` the remaining amount
+ * is refunded; with `items` and no `amount`, the amount is the items' sum.
+ * `currency` and `orderRef` are checks: each must match the payment when sent.
+ */
+export interface WalletPaymentRefundRequest {
+  /** Minor units; at most the unrefunded amount. Must equal the items' sum when both are sent. */
+  amount?: WalletAmount;
+  /** The returned products (the payment needs a basket); at most 200 lines. */
+  items?: WalletPaymentRefundItemInput[];
   currency?: string;
   orderRef?: string;
   reason?: string;
+}
+/** A refunded basket line in the refund answer and in `wallet.payment.refunded`. */
+export interface WalletPaymentRefundItem extends JsonObject {
+  lineNo: number;
+  amount: string;
+  quantity: string | null;
+  itemId: string | null;
+  name: string | null;
+}
+/** `data` of `payments.refund()`. */
+export interface WalletPaymentRefundResult extends JsonObject {
+  operationId: string;
+  /** This refund's id (the id in `wallet.payment.refunded`). */
+  refundId: string;
+  /** `COMPLETED` while part of the payment is unrefunded, `REVERSED` after the last refund. */
+  status: 'COMPLETED' | 'REVERSED' | (string & {});
+  /** This refund's amount. */
+  refundedAmount: string;
+  feeReversed: string;
+  taxReversed: string;
+  commissionReversed: string;
+  /** All refunds of the payment so far, this one included. */
+  totalRefunded: string;
+  remainingAmount: string;
+  items: WalletPaymentRefundItem[];
+  replayed: boolean;
 }
 export interface WalletCollectRequest {
   code: string;
@@ -4148,7 +4189,7 @@ export class WalletPayments {
   collect(request: WalletCollectRequest, idempotencyKey: string): Promise<JsonObject>;
   get(operationId: string): Promise<JsonObject>;
   /** Full refund; the key is the refund's identity (retry with the same key). */
-  refund(operationId: string, request: WalletPaymentRefundRequest | undefined, idempotencyKey: string): Promise<JsonObject>;
+  refund(operationId: string, request: WalletPaymentRefundRequest | undefined, idempotencyKey: string): Promise<WalletPaymentRefundResult>;
   getCommission(businessAccountId: string): Promise<JsonObject>;
 }
 export class WalletQr {

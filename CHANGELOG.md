@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.14.0 — 2026-12-17
+
+- Wallet payments: `payments.refund` now refunds a wallet payment in full or in part. Without `amount` and `items` the remaining amount is refunded; `amount` refunds part of it, at most the unrefunded amount. Each call with a new idempotency key is a new refund; the same key returns the same refund (`replayed: true`).
+- Wallet payments: optional `items` (`[{ lineNo, amount?, quantity? }]`, at most 200) names the returned basket lines of a payment made with a basket; without `amount`, the amount is their sum. A line's `amount` defaults to its price share of `quantity`, else to the line's unrefunded rest; a line or quantity beyond what is left is 400 `WALLET_VALIDATION`.
+- Wallet payments: the payer's fee, tax and the commission go back in proportion to each refund. The payment stays `COMPLETED` until the last refund, which makes it `REVERSED` (and sends `wallet.payment.reversed` as before).
+- Wallet payments: the refund answer now carries `refundId`, `totalRefunded`, `remainingAmount` and `items`; `refundedAmount` is this refund's amount. A partial amount is no longer refused with `WALLET_REFUND_PARTIAL_UNSUPPORTED`.
+- Webhooks: new event `wallet.payment.refunded` for every refund (`refundId`, `amount`, `feeReversed`, `taxReversed`, `commissionReversed`, `totalRefunded`, `remainingAmount`, `fullyRefunded`, `items`, `orderRef`).
+- Wallet operations: a wallet payment row carries `refundedAmount`, the total refunded so far.
+
 ## 2.13.0 — 2026-12-17
 
 - Wallet payments: new `payments.refund(operationId, request, idempotencyKey)` refunds a completed wallet payment in full (`POST /api/v1/wallet/payments/{operationId}/refund`); the amount, the payer's fee and the commission go back and the payment becomes `REVERSED`. `amount` (must equal the paid amount; a smaller one is 422 `WALLET_REFUND_PARTIAL_UNSUPPORTED`), `currency` and `orderRef` are optional checks, `reason` is optional. The idempotency key is required and is the refund's identity: retry with the same key; a repeat returns `replayed: true`. Send it with the key of a terminal bound to the business account that received the payment; another business account's key gets 404.
