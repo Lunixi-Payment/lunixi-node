@@ -413,6 +413,20 @@ class WalletPayments {
     return unwrap(await this.call('getPayment', { operationId }));
   }
 
+  /**
+   * Refunds a completed payment in full: the amount, the payer's fee and the
+   * commission go back and the payment becomes `REVERSED`. `amount`,
+   * `currency` and `orderRef` are optional checks against the payment; a
+   * smaller `amount` is refused (422 `WALLET_REFUND_PARTIAL_UNSUPPORTED`).
+   * The key is required and is the refund's identity: after a timeout or a 5xx
+   * retry with the same key; a repeat returns the same refund with
+   * `replayed: true`. Send it with the key of a terminal bound to the business
+   * account that received the payment; another business account's key gets 404.
+   */
+  async refund(operationId, request, idempotencyKey) {
+    return unwrap(await this.call('refundPayment', { operationId }, request ?? {}, idempotencyKey));
+  }
+
   async getCommission(businessAccountId) {
     return unwrap(await this.call('getBusinessCommission', { businessAccountId }));
   }

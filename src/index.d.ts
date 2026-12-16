@@ -4026,6 +4026,14 @@ export interface WalletPaymentApproveRequest {
   otpCode?: string;
   trustedActionToken?: string;
 }
+/** Optional checks for a full refund; each must match the payment when sent. */
+export interface WalletPaymentRefundRequest {
+  /** Minor units; must equal the paid amount (no partial refund). */
+  amount?: WalletAmount;
+  currency?: string;
+  orderRef?: string;
+  reason?: string;
+}
 export interface WalletCollectRequest {
   code: string;
   amount: WalletAmount;
@@ -4139,6 +4147,8 @@ export class WalletPayments {
   approve(operationId: string, request: WalletPaymentApproveRequest, idempotencyKey: string): Promise<JsonObject>;
   collect(request: WalletCollectRequest, idempotencyKey: string): Promise<JsonObject>;
   get(operationId: string): Promise<JsonObject>;
+  /** Full refund; the key is the refund's identity (retry with the same key). */
+  refund(operationId: string, request: WalletPaymentRefundRequest | undefined, idempotencyKey: string): Promise<JsonObject>;
   getCommission(businessAccountId: string): Promise<JsonObject>;
 }
 export class WalletQr {

@@ -186,6 +186,7 @@ const INVOCATIONS = {
   'payments.collect': (w) => w.payments.collect({ code: 'CPM123456', amount: '4990', currency: 'TRY', basketItems: BASKET }, 'pay-collect-1'),
   'payments.get': (w) => w.payments.get(ID.operation),
   'payments.getCommission': (w) => w.payments.getCommission(ID.business),
+  'payments.refund': (w) => w.payments.refund(ID.operation, { amount: '4990', currency: 'TRY', orderRef: 'ord-1', reason: 'customer request' }, 'pay-refund-1'),
   'qr.create': (w) => w.qr.create({ qrType: WalletQrType.MERCHANT_DYNAMIC, currency: 'TRY', amount: '4990', expiresInSeconds: 600, metadata: {}, basketItems: BASKET }, 'qr-create-1'),
   'qr.list': (w) => w.qr.list({ qrType: 'MERCHANT_STATIC' }),
   'qr.iterate': async (w) => { for await (const item of w.qr.iterate()) void item; },
@@ -244,7 +245,7 @@ test('every wallet call is signed the way SignatureGuard verifies it', async () 
   }
 });
 
-test('the methods reach all 65 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
+test('the methods reach all 66 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
   const { client, calls } = makeClient(walletResponder);
   for (const invoke of Object.values(INVOCATIONS)) await invoke(client.wallet);
   const hit = new Set();
@@ -255,7 +256,7 @@ test('the methods reach all 65 wallet routes, each with the gateway\'s Idempoten
     const hasKey = Boolean(call.headers['Idempotency-Key']);
     assert.equal(hasKey, WALLET_ROUTES[name].idempotencyKey, `${name}: Idempotency-Key ${hasKey ? 'sent' : 'missing'}`);
   }
-  assert.equal(Object.keys(WALLET_ROUTES).length, 65);
+  assert.equal(Object.keys(WALLET_ROUTES).length, 66);
   assert.deepEqual([...hit].sort(), Object.keys(WALLET_ROUTES).sort());
 });
 

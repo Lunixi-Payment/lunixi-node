@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.13.0 — 2026-12-17
+
+- Wallet payments: new `payments.refund(operationId, request, idempotencyKey)` refunds a completed wallet payment in full (`POST /api/v1/wallet/payments/{operationId}/refund`); the amount, the payer's fee and the commission go back and the payment becomes `REVERSED`. `amount` (must equal the paid amount; a smaller one is 422 `WALLET_REFUND_PARTIAL_UNSUPPORTED`), `currency` and `orderRef` are optional checks, `reason` is optional. The idempotency key is required and is the refund's identity: retry with the same key; a repeat returns `replayed: true`. Send it with the key of a terminal bound to the business account that received the payment; another business account's key gets 404.
+- Wallet operations: operation rows (`GET /api/v1/wallet/operations`, the single operation read and the export) now carry `sourceNameMasked`, the sender's masked name in the same format as `destinationNameMasked`; it is set on `W2W_TRANSFER` and `PAYMENT_BUY`, carries the wallet program's trading name on `REFUND_CREDIT` and `FEE_GOODWILL_CREDIT`, and is `null` on top-ups and for users without a name. Rows are returned as JSON objects, so no code change is needed to read it.
+
 ## 2.12.0 — 2026-12-16
 
 - Wallet operations: new list filter `participantWalletAccountId` on `GET /api/v1/wallet/operations` returns the operations whose source OR destination account is that account, both directions in one list, newest first, with one `nextCursor`; a transfer between the same account is returned once. Read the direction from each row's `sourceWalletAccountId` / `destinationWalletAccountId`.
