@@ -3722,6 +3722,10 @@ export interface WalletCreateEndUserRequest {
    * Requires `externalCustomerId` and `accountType: 'PERSONAL'`.
    */
   customerContact?: WalletCustomerContact;
+  /** The referral code the customer signed up with (attaches the referral). */
+  referralCode?: string;
+  /** Your device reference for referral abuse checks (at most 128 characters). */
+  deviceRef?: string;
 }
 export interface WalletCustomerContact {
   /** At most 160 characters. */
@@ -4182,6 +4186,10 @@ export class WalletTopups {
   get(operationId: string): Promise<JsonObject>;
   refund(operationId: string, request: WalletTopupRefundRequest): Promise<JsonObject>;
   agent(request: WalletAgentTopupRequest, idempotencyKey: string): Promise<JsonObject>;
+  startMethod(request: { method: string; creditWalletAccountId: string; amount: string; currency: string; returnUrl?: string; bankCode?: string; iban?: string; accountHolderName?: string; buyer?: JsonObject; billingAddress?: JsonObject; shippingAddress?: JsonObject }, idempotencyKey: string): Promise<JsonObject>;
+  startLoanVerification(operationId: string, request: { identityNumber: string; birthDate: string; phone: string }): Promise<JsonObject>;
+  getLoanOffers(operationId: string, request: { verificationId: string; code: string }): Promise<JsonObject>;
+  startLoan(operationId: string, request: { offerId: string }, idempotencyKey: string): Promise<JsonObject>;
 }
 export class WalletPayments {
   request(request: WalletPaymentRequest, idempotencyKey: string): Promise<JsonObject>;
@@ -4211,6 +4219,92 @@ export class WalletBulkPayouts {
   reject(batchId: string, options?: { reason?: string }): Promise<JsonObject>;
   process(batchId: string): Promise<JsonObject>;
   retryFailed(batchId: string): Promise<JsonObject>;
+}
+
+/** Event rewards: report customer events, read the rewards they earned, export grants. */
+export class WalletRewards {
+  listEventTypes(filters?: { programId?: string }): Promise<WalletPage>;
+  submitEvent(request: { programId: string; eventTypeCode: string; eventId: string; endUserId: string; occurredAt: string; attributes?: JsonObject; triggeringOperationId?: string; deviceRef?: string; attestation?: string }): Promise<JsonObject>;
+  dryRunEvent(request: { programId: string; eventTypeCode: string; eventId: string; endUserId: string; occurredAt: string; attributes?: JsonObject; triggeringOperationId?: string; deviceRef?: string; attestation?: string }): Promise<JsonObject>;
+  attestEvent(rewardEventId: string, request: { attestation: string }): Promise<JsonObject>;
+  listEvents(filters?: { programId?: string; endUserId?: string; status?: string; eventTypeCode?: string; limit?: number }): Promise<WalletPage>;
+  getEvent(rewardEventId: string): Promise<JsonObject>;
+  cancelEvent(rewardEventId: string, request?: { reason?: string }): Promise<JsonObject>;
+  listAwards(filters?: { campaignId?: string; status?: string; endUserId?: string; beneficiaryRole?: string; limit?: number }): Promise<WalletPage>;
+  listGrants(filters?: { campaignId?: string; endUserId?: string; status?: string; sourceKind?: string; limit?: number }): Promise<WalletPage>;
+  exportGrants(filters?: { from?: string; to?: string; campaignId?: string; limit?: number; cursor?: string }): Promise<JsonObject>;
+  getEarnOpportunities(endUserId: string, filters: { programId: string; language?: string }): Promise<JsonObject>;
+}
+
+/** Promo credit: grant a campaign credit to an end user, list and reverse it. */
+export class WalletPromoCredits {
+  grant(request: { programId: string; campaignId: string; endUserId: string; amountMinor: string; reasonCode: string; externalRef: string; reasonText?: string }, idempotencyKey: string): Promise<JsonObject>;
+  list(filters?: { campaignId?: string; endUserId?: string; status?: string; limit?: number }): Promise<WalletPage>;
+  reverse(promoCreditId: string, request?: { reason?: string }): Promise<JsonObject>;
+}
+
+/** Referrals (invite and earn): referral codes, invites, attaching a referee, funnel and lists. */
+export class WalletReferrals {
+  getOrCreateCode(endUserId: string): Promise<JsonObject>;
+  setCustomCode(endUserId: string, request: { referralCode: string; campaignId?: string }): Promise<JsonObject>;
+  getSummary(endUserId: string, filters?: { language?: string }): Promise<JsonObject>;
+  createInvite(endUserId: string, request: { phone: string }): Promise<JsonObject>;
+  listInvites(endUserId: string, filters?: { limit?: number }): Promise<WalletPage>;
+  validateCode(code: string, filters: { programId: string; language?: string }): Promise<JsonObject>;
+  attach(request: { refereeEndUserId: string; referralCode?: string; referrerEndUserId?: string; deviceRef?: string }): Promise<JsonObject>;
+  getFunnel(filters?: { programId?: string; campaignId?: string; from?: string; to?: string }): Promise<JsonObject>;
+  listTopReferrers(filters: { programId: string; campaignId?: string; from?: string; to?: string; limit?: number }): Promise<WalletPage>;
+  list(filters?: { programId?: string; campaignId?: string; status?: string; reason?: string; referrerEndUserId?: string; refereeEndUserId?: string; from?: string; to?: string; cursor?: string; limit?: number }): Promise<WalletPage>;
+  get(referralId: string): Promise<JsonObject>;
+}
+
+/** Coupons: redeem, the end user's coupons, campaign coupon codes and redemptions. */
+export class WalletCoupons {
+  redeem(request: { programId: string; endUserId: string; couponCode?: string; qrPayload?: string; channel?: string; requestRef?: string }, idempotencyKey: string): Promise<JsonObject>;
+  listForEndUser(endUserId: string, filters: { programId: string; language?: string }): Promise<WalletPage>;
+  createCode(campaignId: string, request: { code: string; maxRedemptions?: number; validFrom?: string; validUntil?: string }): Promise<JsonObject>;
+  generateCodes(campaignId: string, request: { count: number; length?: number; prefix?: string; validFrom?: string; validUntil?: string }, idempotencyKey: string): Promise<JsonObject>;
+  listCodes(campaignId: string, filters?: { status?: string; batchId?: string; beforeId?: string; limit?: number }): Promise<WalletPage>;
+  setCodeStatus(couponCodeId: string, request: { status: string }): Promise<JsonObject>;
+  getCodeQr(couponCodeId: string): Promise<JsonObject>;
+  listRedemptions(filters?: { campaignId?: string; endUserId?: string; status?: string; limit?: number }): Promise<WalletPage>;
+}
+
+/** Quests: an end user's quests and quest progress. */
+export class WalletQuests {
+  listForEndUser(endUserId: string, filters: { programId: string; language?: string }): Promise<WalletPage>;
+  listProgress(filters?: { campaignId?: string; endUserId?: string; status?: string; limit?: number }): Promise<WalletPage>;
+}
+
+/** Leaderboards: standings, periods and period standings of a campaign. */
+export class WalletLeaderboards {
+  get(campaignId: string, filters?: { periodId?: string; endUserId?: string }): Promise<JsonObject>;
+  listPeriods(campaignId: string, filters?: { limit?: number }): Promise<WalletPage>;
+  listStandings(periodId: string, filters?: { afterRank?: number; limit?: number }): Promise<WalletPage>;
+}
+
+/** Campaigns (wallet:campaign:api): templates, versions, status, display, business-funded budget and reports. */
+export class WalletCampaigns {
+  listTemplates(): Promise<WalletPage>;
+  createFromTemplate(request: { templateKey: string; programId: string; name: string; asset: string; rewardQuantity: string; eventTypeCode?: string; minAmountMinor?: string; rewardType?: string; rewardOptions?: JsonObject; payerType?: string; payerAccountRef?: string; totalBudgetMinor?: string; startsAt?: string; endsAt?: string; displayMetadata?: JsonObject; refereeRewardQuantity?: string; bonusQuantity?: string; tierEveryN?: number }): Promise<JsonObject>;
+  list(filters?: { programId?: string; kind?: string }): Promise<WalletPage>;
+  create(request: { programId: string; name: string; asset: string; payerType?: string; payerAccountRef?: string; accrualTiming?: string; accrualDelayDays?: number; startsAt?: string; endsAt?: string; stackable?: boolean; priority?: number; exclusiveGroup?: string; perOperationCapMinor?: string; minTransactionAmountMinor?: string; totalBudgetMinor?: string; perUserCapMinor?: string; displayMetadata?: JsonObject; ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; kind?: string; rewardForm?: string; rewardTransferable?: boolean; rewardExpiryDays?: number; rewardConfig?: JsonObject; rewardLimits?: JsonObject; reviewTimeoutHours?: number; reviewTimeoutAction?: string; budgetAlertPercent?: number; paidRewardOnReversal?: string; rewardType?: string; rewardOptions?: JsonObject; variants?: JsonObject[] }): Promise<JsonObject>;
+  get(campaignId: string): Promise<JsonObject>;
+  copy(campaignId: string, request?: { name?: string; startsAt?: string; endsAt?: string }): Promise<JsonObject>;
+  createVersion(campaignId: string, request?: { ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; rewardConfig?: JsonObject }): Promise<JsonObject>;
+  updateVersion(versionId: string, request?: { ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; rewardConfig?: JsonObject }): Promise<JsonObject>;
+  submitVersion(versionId: string): Promise<JsonObject>;
+  setStatus(campaignId: string, request: { targetStatus: string }): Promise<JsonObject>;
+  updateDisplay(campaignId: string, request: { displayMetadata: JsonObject }): Promise<JsonObject>;
+  updateEngagementSettings(campaignId: string, request?: { rewardType?: string; rewardOptions?: JsonObject; variants?: JsonObject[] }): Promise<JsonObject>;
+  requestSponsorActivation(versionId: string): Promise<JsonObject>;
+  resendSponsorCode(requestId: string): Promise<JsonObject>;
+  confirmSponsorCode(requestId: string, request: { code: string }): Promise<JsonObject>;
+  cancelSponsorRequest(requestId: string): Promise<JsonObject>;
+  getSponsorBudget(campaignId: string): Promise<JsonObject>;
+  increaseSponsorBudget(campaignId: string, request: { newTotalBudgetMinor: string }): Promise<JsonObject>;
+  decreaseSponsorBudget(campaignId: string, request: { newTotalBudgetMinor: string }): Promise<JsonObject>;
+  getEngagementReport(campaignId: string, filters?: { from?: string; to?: string }): Promise<JsonObject>;
 }
 
 // ── Wallet customer session (merchant-vouched) + portal ──────────────────────
@@ -4587,6 +4681,13 @@ export class WalletClient {
   readonly payments: WalletPayments;
   readonly qr: WalletQr;
   readonly bulkPayouts: WalletBulkPayouts;
+  readonly rewards: WalletRewards;
+  readonly promoCredits: WalletPromoCredits;
+  readonly referrals: WalletReferrals;
+  readonly coupons: WalletCoupons;
+  readonly quests: WalletQuests;
+  readonly leaderboards: WalletLeaderboards;
+  readonly campaigns: WalletCampaigns;
   readonly customerSessions: WalletCustomerSessions;
   ping(): Promise<JsonObject>;
   /** The customer's portal routes with the session stored under `customerKey`. */

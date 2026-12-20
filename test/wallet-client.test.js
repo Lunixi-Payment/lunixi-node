@@ -45,6 +45,7 @@ const ID = {
   agent: '90000000-0000-4000-8000-000000000009',
   business: 'a0000000-0000-4000-8000-00000000000a',
   challenge: 'b0000000-0000-4000-8000-00000000000b',
+  reward: 'c0000000-0000-4000-8000-00000000000c',
 };
 const HEX = 'a'.repeat(64);
 const NONCE = 'b'.repeat(64);
@@ -181,6 +182,10 @@ const INVOCATIONS = {
   'topups.get': (w) => w.topups.get(ID.operation),
   'topups.refund': (w) => w.topups.refund(ID.operation, { reason: 'customer request', requesterPrincipal: 'ops-1', approverPrincipal: 'ops-2' }),
   'topups.agent': (w) => w.topups.agent({ agentId: ID.agent, creditWalletAccountId: ID.account, amount: '10000', currency: 'TRY' }, 'agent-topup-1'),
+  'topups.startMethod': (w) => w.topups.startMethod({ method: 'OPEN_BANKING', creditWalletAccountId: ID.account, amount: '25000', currency: 'TRY' }, 'startMethodTopup-1'),
+  'topups.startLoanVerification': (w) => w.topups.startLoanVerification(ID.operation, { identityNumber: '00000000000', birthDate: '1990-01-01', phone: '+905301234567' }),
+  'topups.getLoanOffers': (w) => w.topups.getLoanOffers(ID.operation, { verificationId: 'ver-1', code: '123456' }),
+  'topups.startLoan': (w) => w.topups.startLoan(ID.operation, { offerId: 'offer-1' }, 'startLoanTopupOffer-1'),
   'payments.request': (w) => w.payments.request({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', orderRef: 'ord-1', basketItems: BASKET, orderDescription: '2 items' }, 'pay-req-1'),
   'payments.approve': (w) => w.payments.approve(ID.operation, { buyerEndUserId: ID.endUser, integrityHash: HEX, nonce: NONCE }, 'pay-approve-1'),
   'payments.collect': (w) => w.payments.collect({ code: 'CPM123456', amount: '4990', currency: 'TRY', basketItems: BASKET }, 'pay-collect-1'),
@@ -203,6 +208,64 @@ const INVOCATIONS = {
   'bulkPayouts.reject': (w) => w.bulkPayouts.reject(ID.batch, { reason: 'wrong file' }),
   'bulkPayouts.process': (w) => w.bulkPayouts.process(ID.batch),
   'bulkPayouts.retryFailed': (w) => w.bulkPayouts.retryFailed(ID.batch),
+  'rewards.listEventTypes': (w) => w.rewards.listEventTypes(),
+  'rewards.submitEvent': (w) => w.rewards.submitEvent({ programId: ID.program, eventTypeCode: 'PURCHASE', eventId: 'evt-1', endUserId: ID.endUser, occurredAt: '2026-12-17T10:00:00Z' }),
+  'rewards.dryRunEvent': (w) => w.rewards.dryRunEvent({ programId: ID.program, eventTypeCode: 'PURCHASE', eventId: 'evt-1', endUserId: ID.endUser, occurredAt: '2026-12-17T10:00:00Z' }),
+  'rewards.attestEvent': (w) => w.rewards.attestEvent(ID.reward, { attestation: 'sig-1' }),
+  'rewards.listEvents': (w) => w.rewards.listEvents(),
+  'rewards.getEvent': (w) => w.rewards.getEvent(ID.reward),
+  'rewards.cancelEvent': (w) => w.rewards.cancelEvent(ID.reward),
+  'rewards.listAwards': (w) => w.rewards.listAwards(),
+  'rewards.listGrants': (w) => w.rewards.listGrants(),
+  'rewards.exportGrants': (w) => w.rewards.exportGrants(),
+  'rewards.getEarnOpportunities': (w) => w.rewards.getEarnOpportunities(ID.endUser, { programId: ID.program }),
+  'promoCredits.grant': (w) => w.promoCredits.grant({ programId: ID.program, campaignId: ID.reward, endUserId: ID.endUser, amountMinor: '5000', reasonCode: 'GOODWILL', externalRef: 'promo-1' }, 'grantPromoCredit-1'),
+  'promoCredits.list': (w) => w.promoCredits.list(),
+  'promoCredits.reverse': (w) => w.promoCredits.reverse(ID.reward),
+  'referrals.getOrCreateCode': (w) => w.referrals.getOrCreateCode(ID.endUser),
+  'referrals.setCustomCode': (w) => w.referrals.setCustomCode(ID.endUser, { referralCode: 'ADA2026' }),
+  'referrals.getSummary': (w) => w.referrals.getSummary(ID.endUser),
+  'referrals.createInvite': (w) => w.referrals.createInvite(ID.endUser, { phone: '+905301234567' }),
+  'referrals.listInvites': (w) => w.referrals.listInvites(ID.endUser),
+  'referrals.validateCode': (w) => w.referrals.validateCode('ADA2026', { programId: ID.program }),
+  'referrals.attach': (w) => w.referrals.attach({ refereeEndUserId: ID.endUser }),
+  'referrals.getFunnel': (w) => w.referrals.getFunnel(),
+  'referrals.listTopReferrers': (w) => w.referrals.listTopReferrers({ programId: ID.program }),
+  'referrals.list': (w) => w.referrals.list(),
+  'referrals.get': (w) => w.referrals.get(ID.reward),
+  'coupons.redeem': (w) => w.coupons.redeem({ programId: ID.program, endUserId: ID.endUser }, 'redeemCoupon-1'),
+  'coupons.listForEndUser': (w) => w.coupons.listForEndUser(ID.endUser, { programId: ID.program }),
+  'coupons.createCode': (w) => w.coupons.createCode(ID.reward, { code: '123456' }),
+  'coupons.generateCodes': (w) => w.coupons.generateCodes(ID.reward, { count: 10 }, 'generateCouponCodes-1'),
+  'coupons.listCodes': (w) => w.coupons.listCodes(ID.reward),
+  'coupons.setCodeStatus': (w) => w.coupons.setCodeStatus(ID.reward, { status: 'ACTIVE' }),
+  'coupons.getCodeQr': (w) => w.coupons.getCodeQr(ID.reward),
+  'coupons.listRedemptions': (w) => w.coupons.listRedemptions(),
+  'quests.listForEndUser': (w) => w.quests.listForEndUser(ID.endUser, { programId: ID.program }),
+  'quests.listProgress': (w) => w.quests.listProgress(),
+  'leaderboards.get': (w) => w.leaderboards.get(ID.reward),
+  'leaderboards.listPeriods': (w) => w.leaderboards.listPeriods(ID.reward),
+  'leaderboards.listStandings': (w) => w.leaderboards.listStandings(ID.reward),
+  'campaigns.listTemplates': (w) => w.campaigns.listTemplates(),
+  'campaigns.createFromTemplate': (w) => w.campaigns.createFromTemplate({ templateKey: 'REFERRAL_BASIC', programId: ID.program, name: 'Spring', asset: 'TRY', rewardQuantity: '1000' }),
+  'campaigns.list': (w) => w.campaigns.list(),
+  'campaigns.create': (w) => w.campaigns.create({ programId: ID.program, name: 'Spring', asset: 'TRY' }),
+  'campaigns.get': (w) => w.campaigns.get(ID.reward),
+  'campaigns.copy': (w) => w.campaigns.copy(ID.reward),
+  'campaigns.createVersion': (w) => w.campaigns.createVersion(ID.reward),
+  'campaigns.updateVersion': (w) => w.campaigns.updateVersion(ID.reward),
+  'campaigns.submitVersion': (w) => w.campaigns.submitVersion(ID.reward),
+  'campaigns.setStatus': (w) => w.campaigns.setStatus(ID.reward, { targetStatus: 'PAUSED' }),
+  'campaigns.updateDisplay': (w) => w.campaigns.updateDisplay(ID.reward, { displayMetadata: { title: 'Spring' } }),
+  'campaigns.updateEngagementSettings': (w) => w.campaigns.updateEngagementSettings(ID.reward),
+  'campaigns.requestSponsorActivation': (w) => w.campaigns.requestSponsorActivation(ID.reward),
+  'campaigns.resendSponsorCode': (w) => w.campaigns.resendSponsorCode(ID.reward),
+  'campaigns.confirmSponsorCode': (w) => w.campaigns.confirmSponsorCode(ID.reward, { code: '123456' }),
+  'campaigns.cancelSponsorRequest': (w) => w.campaigns.cancelSponsorRequest(ID.reward),
+  'campaigns.getSponsorBudget': (w) => w.campaigns.getSponsorBudget(ID.reward),
+  'campaigns.increaseSponsorBudget': (w) => w.campaigns.increaseSponsorBudget(ID.reward, { newTotalBudgetMinor: '100000' }),
+  'campaigns.decreaseSponsorBudget': (w) => w.campaigns.decreaseSponsorBudget(ID.reward, { newTotalBudgetMinor: '100000' }),
+  'campaigns.getEngagementReport': (w) => w.campaigns.getEngagementReport(ID.reward),
   'customerSessions.start': (w) => w.customerSessions.start({ ...SESSION_TARGET, clientLabel: 'Mağaza: example.com', locale: 'tr' }, 'cs-start-1', { endUserIp: '203.0.113.10' }),
   'customerSessions.resend': (w) => w.customerSessions.resend({ ...SESSION_TARGET, challengeId: ID.challenge }),
   'customerSessions.complete': (w) => w.customerSessions.complete({ ...SESSION_TARGET, challengeId: ID.challenge, code: '123456', newPassword: 'wallet-pass-2026' }),
@@ -245,7 +308,7 @@ test('every wallet call is signed the way SignatureGuard verifies it', async () 
   }
 });
 
-test('the methods reach all 66 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
+test('the methods reach all 128 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
   const { client, calls } = makeClient(walletResponder);
   for (const invoke of Object.values(INVOCATIONS)) await invoke(client.wallet);
   const hit = new Set();
@@ -256,7 +319,7 @@ test('the methods reach all 66 wallet routes, each with the gateway\'s Idempoten
     const hasKey = Boolean(call.headers['Idempotency-Key']);
     assert.equal(hasKey, WALLET_ROUTES[name].idempotencyKey, `${name}: Idempotency-Key ${hasKey ? 'sent' : 'missing'}`);
   }
-  assert.equal(Object.keys(WALLET_ROUTES).length, 66);
+  assert.equal(Object.keys(WALLET_ROUTES).length, 128);
   assert.deepEqual([...hit].sort(), Object.keys(WALLET_ROUTES).sort());
 });
 

@@ -72,6 +72,13 @@ class WalletClient {
     this.payments = new WalletPayments(call);
     this.qr = new WalletQr(api, call);
     this.bulkPayouts = new WalletBulkPayouts(call);
+    this.rewards = new WalletRewards(call);
+    this.promoCredits = new WalletPromoCredits(call);
+    this.referrals = new WalletReferrals(call);
+    this.coupons = new WalletCoupons(call);
+    this.quests = new WalletQuests(call);
+    this.leaderboards = new WalletLeaderboards(call);
+    this.campaigns = new WalletCampaigns(call);
     this.customerSessions = new WalletCustomerSessions(call);
     // One refresher per client: the single-flight lock is per customer across
     // every portal client this LunixiClient hands out. Not enumerable: it is
@@ -372,6 +379,40 @@ class WalletTopups {
   async agent(request, idempotencyKey) {
     return unwrap(await this.call('agentTopup', {}, request, idempotencyKey));
   }
+
+  /**
+   * Starts a top-up by open banking, request-to-pay or shopping loan (method). Body: `method`,
+   * `creditWalletAccountId`, `amount`, `currency`; optional `returnUrl`, `bankCode`, `iban`,
+   * `accountHolderName`, `buyer`, `billingAddress`, `shippingAddress`. The Idempotency-Key is required.
+   * (`POST /topups/method`)
+   */
+  async startMethod(request, idempotencyKey) {
+    return unwrap(await this.call('startMethodTopup', {}, request, idempotencyKey));
+  }
+
+  /**
+   * Shopping-loan top-up: starts the customer's verification (a code is sent). Body: `identityNumber`,
+   * `birthDate`, `phone`. (`POST /topups/:operationId/loan/verification`)
+   */
+  async startLoanVerification(operationId, request) {
+    return unwrap(await this.call('startLoanTopupVerification', { operationId }, request));
+  }
+
+  /**
+   * Shopping-loan top-up: the loan offers after the code. Body: `verificationId`, `code`.
+   * (`POST /topups/:operationId/loan/offers`)
+   */
+  async getLoanOffers(operationId, request) {
+    return unwrap(await this.call('getLoanTopupOffers', { operationId }, request));
+  }
+
+  /**
+   * Shopping-loan top-up: starts the chosen offer. Body: `offerId`. The Idempotency-Key is required.
+   * (`POST /topups/:operationId/loan/start`)
+   */
+  async startLoan(operationId, request, idempotencyKey) {
+    return unwrap(await this.call('startLoanTopupOffer', { operationId }, request, idempotencyKey));
+  }
 }
 
 /**
@@ -531,6 +572,468 @@ class WalletBulkPayouts {
 
   async retryFailed(batchId) {
     return unwrap(await this.call('retryFailedBulkPayout', { batchId }));
+  }
+}
+
+/** Event rewards: report customer events, read the rewards they earned, export grants. */
+class WalletRewards {
+  constructor(call) { this.call = call; }
+
+  /** Reward event types defined for your program. Filters: `programId`. (`GET /reward-event-types`) */
+  async listEventTypes(filters = {}) {
+    return toPage(await this.call('listRewardEventTypes', { query: filters }));
+  }
+
+  /**
+   * Reports a customer event that may earn a reward. The same eventId again earns nothing new (replayed:
+   * true). Body: `programId`, `eventTypeCode`, `eventId`, `endUserId`, `occurredAt`; optional `attributes`,
+   * `triggeringOperationId`, `deviceRef`, `attestation`. (`POST /reward-events`)
+   */
+  async submitEvent(request) {
+    return unwrap(await this.call('submitRewardEvent', {}, request));
+  }
+
+  /**
+   * Previews which rewards an event would earn; nothing is written. Body: `programId`, `eventTypeCode`,
+   * `eventId`, `endUserId`, `occurredAt`; optional `attributes`, `triggeringOperationId`, `deviceRef`,
+   * `attestation`. (`POST /reward-events/dry-run`)
+   */
+  async dryRunEvent(request) {
+    return unwrap(await this.call('dryRunRewardEvent', {}, request));
+  }
+
+  /**
+   * Sends the verifier attestation of an event whose type is verified by a signed attestation (written once).
+   * Body: `attestation`. (`POST /reward-events/:rewardEventId/attestation`)
+   */
+  async attestEvent(rewardEventId, request) {
+    return unwrap(await this.call('attestRewardEvent', { rewardEventId }, request));
+  }
+
+  /**
+   * Reported reward events. Filters: `programId`, `endUserId`, `status`, `eventTypeCode`, `limit`.
+   * (`GET /reward-events`)
+   */
+  async listEvents(filters = {}) {
+    return toPage(await this.call('listRewardEvents', { query: filters }));
+  }
+
+  /** One reward event. (`GET /reward-events/:rewardEventId`) */
+  async getEvent(rewardEventId) {
+    return unwrap(await this.call('getRewardEvent', { rewardEventId }));
+  }
+
+  /**
+   * Cancels a reward event (its pending rewards are not paid). Optional: `reason`.
+   * (`POST /reward-events/:rewardEventId/cancel`)
+   */
+  async cancelEvent(rewardEventId, request = {}) {
+    return unwrap(await this.call('cancelRewardEvent', { rewardEventId }, request));
+  }
+
+  /**
+   * Rewards earned from events. Filters: `campaignId`, `status`, `endUserId`, `beneficiaryRole`, `limit`.
+   * (`GET /reward-awards`)
+   */
+  async listAwards(filters = {}) {
+    return toPage(await this.call('listRewardAwards', { query: filters }));
+  }
+
+  /**
+   * Rewards granted to end users (every source). Filters: `campaignId`, `endUserId`, `status`, `sourceKind`,
+   * `limit`. (`GET /reward-grants`)
+   */
+  async listGrants(filters = {}) {
+    return toPage(await this.call('listRewardGrants', { query: filters }));
+  }
+
+  /**
+   * Granted rewards as export rows (rows, nextCursor). Filters: `from`, `to`, `campaignId`, `limit`,
+   * `cursor`. (`GET /reward-grants/export`)
+   */
+  async exportGrants(filters = {}) {
+    return unwrap(await this.call('exportRewardGrants', { query: filters }));
+  }
+
+  /**
+   * What the end user can earn now (campaigns open to them). Filters: `programId`, `language` (`programId`
+   * required). (`GET /end-users/:endUserId/earn-opportunities`)
+   */
+  async getEarnOpportunities(endUserId, filters = {}) {
+    return unwrap(await this.call('getEarnOpportunities', { endUserId, query: filters }));
+  }
+}
+
+/** Promo credit: grant a campaign credit to an end user, list and reverse it. */
+class WalletPromoCredits {
+  constructor(call) { this.call = call; }
+
+  /**
+   * Grants promo credit to an end user from a campaign budget. The same externalRef never grants twice. Body:
+   * `programId`, `campaignId`, `endUserId`, `amountMinor`, `reasonCode`, `externalRef`; optional
+   * `reasonText`. The Idempotency-Key is required. (`POST /promo-credits`)
+   */
+  async grant(request, idempotencyKey) {
+    return unwrap(await this.call('grantPromoCredit', {}, request, idempotencyKey));
+  }
+
+  /** Promo credits. Filters: `campaignId`, `endUserId`, `status`, `limit`. (`GET /promo-credits`) */
+  async list(filters = {}) {
+    return toPage(await this.call('listPromoCredits', { query: filters }));
+  }
+
+  /** Reverses a promo credit. Optional: `reason`. (`POST /promo-credits/:promoCreditId/reverse`) */
+  async reverse(promoCreditId, request = {}) {
+    return unwrap(await this.call('reversePromoCredit', { promoCreditId }, request));
+  }
+}
+
+/** Referrals (invite and earn): referral codes, invites, attaching a referee, funnel and lists. */
+class WalletReferrals {
+  constructor(call) { this.call = call; }
+
+  /** The end user's referral code; created on first call. (`POST /end-users/:endUserId/referral-code`) */
+  async getOrCreateCode(endUserId) {
+    return unwrap(await this.call('getOrCreateReferralCode', { endUserId }));
+  }
+
+  /**
+   * Sets a custom referral code for the end user. Body: `referralCode`; optional `campaignId`.
+   * (`PUT /end-users/:endUserId/referral-code`)
+   */
+  async setCustomCode(endUserId, request) {
+    return unwrap(await this.call('setCustomReferralCode', { endUserId }, request));
+  }
+
+  /**
+   * The end user's referral summary (code, invites, rewards). Filters: `language`.
+   * (`GET /end-users/:endUserId/referral`)
+   */
+  async getSummary(endUserId, filters = {}) {
+    return unwrap(await this.call('getEndUserReferral', { endUserId, query: filters }));
+  }
+
+  /**
+   * Invites a phone number on behalf of the end user. Body: `phone`.
+   * (`POST /end-users/:endUserId/referral-invites`)
+   */
+  async createInvite(endUserId, request) {
+    return unwrap(await this.call('createReferralInvite', { endUserId }, request));
+  }
+
+  /** The end user's invites. Filters: `limit`. (`GET /end-users/:endUserId/referral-invites`) */
+  async listInvites(endUserId, filters = {}) {
+    return toPage(await this.call('listReferralInvites', { endUserId, query: filters }));
+  }
+
+  /**
+   * Checks a referral code before sign-up (an invalid code says only valid: false). Filters: `programId`,
+   * `language` (`programId` required). (`GET /referral-codes/:code`)
+   */
+  async validateCode(code, filters = {}) {
+    return unwrap(await this.call('validateReferralCode', { code, query: filters }));
+  }
+
+  /**
+   * Attaches a new end user (referee) to the referrer, by code or by referrer id. Body: `refereeEndUserId`;
+   * optional `referralCode`, `referrerEndUserId`, `deviceRef`. (`POST /referrals/attach`)
+   */
+  async attach(request) {
+    return unwrap(await this.call('attachReferral', {}, request));
+  }
+
+  /** Referral funnel counts. Filters: `programId`, `campaignId`, `from`, `to`. (`GET /referrals/funnel`) */
+  async getFunnel(filters = {}) {
+    return unwrap(await this.call('getReferralFunnel', { query: filters }));
+  }
+
+  /**
+   * Referrers ranked by referral count. Filters: `programId`, `campaignId`, `from`, `to`, `limit`
+   * (`programId` required). (`GET /referrals/top-referrers`)
+   */
+  async listTopReferrers(filters = {}) {
+    return toPage(await this.call('listTopReferrers', { query: filters }));
+  }
+
+  /**
+   * Referrals. Filters: `programId`, `campaignId`, `status`, `reason`, `referrerEndUserId`,
+   * `refereeEndUserId`, `from`, `to`, `cursor`, `limit`. (`GET /referrals`)
+   */
+  async list(filters = {}) {
+    return toPage(await this.call('listReferrals', { query: filters }));
+  }
+
+  /** One referral. (`GET /referrals/:referralId`) */
+  async get(referralId) {
+    return unwrap(await this.call('getReferral', { referralId }));
+  }
+}
+
+/** Coupons: redeem, the end user's coupons, campaign coupon codes and redemptions. */
+class WalletCoupons {
+  constructor(call) { this.call = call; }
+
+  /**
+   * Redeems a coupon code (or coupon QR) for an end user. Body: `programId`, `endUserId`; optional
+   * `couponCode`, `qrPayload`, `channel`, `requestRef`. The Idempotency-Key is required.
+   * (`POST /coupons/redeem`)
+   */
+  async redeem(request, idempotencyKey) {
+    return unwrap(await this.call('redeemCoupon', {}, request, idempotencyKey));
+  }
+
+  /**
+   * The end user's coupons. Filters: `programId`, `language` (`programId` required).
+   * (`GET /end-users/:endUserId/coupons`)
+   */
+  async listForEndUser(endUserId, filters = {}) {
+    return toPage(await this.call('listEndUserCoupons', { endUserId, query: filters }));
+  }
+
+  /**
+   * Adds a coupon code to a coupon campaign. Body: `code`; optional `maxRedemptions`, `validFrom`,
+   * `validUntil`. (`POST /campaigns/:campaignId/coupon-codes`)
+   */
+  async createCode(campaignId, request) {
+    return unwrap(await this.call('createCouponCode', { campaignId }, request));
+  }
+
+  /**
+   * Generates a batch of coupon codes. The same key never generates a second batch. Body: `count`; optional
+   * `length`, `prefix`, `validFrom`, `validUntil`. The Idempotency-Key is required.
+   * (`POST /campaigns/:campaignId/coupon-codes/generate`)
+   */
+  async generateCodes(campaignId, request, idempotencyKey) {
+    return unwrap(await this.call('generateCouponCodes', { campaignId }, request, idempotencyKey));
+  }
+
+  /**
+   * The coupon codes of a campaign. Filters: `status`, `batchId`, `beforeId`, `limit`.
+   * (`GET /campaigns/:campaignId/coupon-codes`)
+   */
+  async listCodes(campaignId, filters = {}) {
+    return toPage(await this.call('listCouponCodes', { campaignId, query: filters }));
+  }
+
+  /** Activates or deactivates a coupon code. Body: `status`. (`POST /coupon-codes/:couponCodeId/status`) */
+  async setCodeStatus(couponCodeId, request) {
+    return unwrap(await this.call('setCouponCodeStatus', { couponCodeId }, request));
+  }
+
+  /** The QR payload of a coupon code. (`GET /coupon-codes/:couponCodeId/qr`) */
+  async getCodeQr(couponCodeId) {
+    return unwrap(await this.call('getCouponCodeQr', { couponCodeId }));
+  }
+
+  /**
+   * Coupon redemptions. Filters: `campaignId`, `endUserId`, `status`, `limit`. (`GET /coupon-redemptions`)
+   */
+  async listRedemptions(filters = {}) {
+    return toPage(await this.call('listCouponRedemptions', { query: filters }));
+  }
+}
+
+/** Quests: an end user's quests and quest progress. */
+class WalletQuests {
+  constructor(call) { this.call = call; }
+
+  /**
+   * The end user's quests and their progress. Filters: `programId`, `language` (`programId` required).
+   * (`GET /end-users/:endUserId/quests`)
+   */
+  async listForEndUser(endUserId, filters = {}) {
+    return toPage(await this.call('listEndUserQuests', { endUserId, query: filters }));
+  }
+
+  /**
+   * Quest progress across end users. Filters: `campaignId`, `endUserId`, `status`, `limit`.
+   * (`GET /quest-progress`)
+   */
+  async listProgress(filters = {}) {
+    return toPage(await this.call('listQuestProgress', { query: filters }));
+  }
+}
+
+/** Leaderboards: standings, periods and period standings of a campaign. */
+class WalletLeaderboards {
+  constructor(call) { this.call = call; }
+
+  /**
+   * The leaderboard of a campaign (current period unless periodId). Filters: `periodId`, `endUserId`.
+   * (`GET /leaderboards/:campaignId`)
+   */
+  async get(campaignId, filters = {}) {
+    return unwrap(await this.call('getLeaderboard', { campaignId, query: filters }));
+  }
+
+  /**
+   * The leaderboard periods of a campaign. Filters: `limit`.
+   * (`GET /campaigns/:campaignId/leaderboard-periods`)
+   */
+  async listPeriods(campaignId, filters = {}) {
+    return toPage(await this.call('listLeaderboardPeriods', { campaignId, query: filters }));
+  }
+
+  /**
+   * The standings of a leaderboard period (afterRank pages). Filters: `afterRank`, `limit`.
+   * (`GET /leaderboard-periods/:periodId/standings`)
+   */
+  async listStandings(periodId, filters = {}) {
+    return toPage(await this.call('listLeaderboardStandings', { periodId, query: filters }));
+  }
+}
+
+/** Campaigns (wallet:campaign:api): templates, versions, status, display, business-funded budget and reports. */
+class WalletCampaigns {
+  constructor(call) { this.call = call; }
+
+  /** Ready campaign templates. (`GET /campaign-templates`) */
+  async listTemplates() {
+    return toPage(await this.call('listCampaignTemplates'));
+  }
+
+  /**
+   * Creates a campaign (and its first DRAFT version) from a template. Body: `templateKey`, `programId`,
+   * `name`, `asset`, `rewardQuantity`; optional `eventTypeCode`, `minAmountMinor`, `rewardType`,
+   * `rewardOptions`, `payerType`, `payerAccountRef`, `totalBudgetMinor`, `startsAt`, `endsAt`,
+   * `displayMetadata`, `refereeRewardQuantity`, `bonusQuantity`, `tierEveryN`.
+   * (`POST /campaign-templates/campaigns`)
+   */
+  async createFromTemplate(request) {
+    return unwrap(await this.call('createCampaignFromTemplate', {}, request));
+  }
+
+  /** Campaigns. Filters: `programId`, `kind`. (`GET /campaigns`) */
+  async list(filters = {}) {
+    return toPage(await this.call('listCampaigns', { query: filters }));
+  }
+
+  /**
+   * Creates a campaign with its first DRAFT version. Body: `programId`, `name`, `asset`; optional
+   * `payerType`, `payerAccountRef`, `accrualTiming`, `accrualDelayDays`, `startsAt`, `endsAt`, `stackable`,
+   * `priority`, `exclusiveGroup`, `perOperationCapMinor`, `minTransactionAmountMinor`, `totalBudgetMinor`,
+   * `perUserCapMinor`, `displayMetadata`, `ruleSet`, `calculatorType`, `calculatorParams`, `kind`,
+   * `rewardForm`, `rewardTransferable`, `rewardExpiryDays`, `rewardConfig`, `rewardLimits`,
+   * `reviewTimeoutHours`, `reviewTimeoutAction`, `budgetAlertPercent`, `paidRewardOnReversal`, `rewardType`,
+   * `rewardOptions`, `variants`. (`POST /campaigns`)
+   */
+  async create(request) {
+    return unwrap(await this.call('createCampaign', {}, request));
+  }
+
+  /** One campaign with its versions. (`GET /campaigns/:campaignId`) */
+  async get(campaignId) {
+    return unwrap(await this.call('getCampaign', { campaignId }));
+  }
+
+  /**
+   * Copies a campaign as a new DRAFT. Optional: `name`, `startsAt`, `endsAt`.
+   * (`POST /campaigns/:campaignId/copy`)
+   */
+  async copy(campaignId, request = {}) {
+    return unwrap(await this.call('copyCampaign', { campaignId }, request));
+  }
+
+  /**
+   * Adds a DRAFT version to a campaign. Optional: `ruleSet`, `calculatorType`, `calculatorParams`,
+   * `rewardConfig`. (`POST /campaigns/:campaignId/versions`)
+   */
+  async createVersion(campaignId, request = {}) {
+    return unwrap(await this.call('createCampaignVersion', { campaignId }, request));
+  }
+
+  /**
+   * Changes a DRAFT version. Optional: `ruleSet`, `calculatorType`, `calculatorParams`, `rewardConfig`.
+   * (`PATCH /campaign-versions/:versionId`)
+   */
+  async updateVersion(versionId, request = {}) {
+    return unwrap(await this.call('updateCampaignVersion', { versionId }, request));
+  }
+
+  /**
+   * Submits a DRAFT version for approval (a different person approves it in the panel).
+   * (`POST /campaign-versions/:versionId/submit`)
+   */
+  async submitVersion(versionId) {
+    return unwrap(await this.call('submitCampaignVersion', { versionId }));
+  }
+
+  /**
+   * Pauses or ends a campaign (targetStatus PAUSED or ENDED). Body: `targetStatus`.
+   * (`POST /campaigns/:campaignId/status`)
+   */
+  async setStatus(campaignId, request) {
+    return unwrap(await this.call('setCampaignStatus', { campaignId }, request));
+  }
+
+  /**
+   * Replaces what the customer sees (displayMetadata). Body: `displayMetadata`.
+   * (`PUT /campaigns/:campaignId/display`)
+   */
+  async updateDisplay(campaignId, request) {
+    return unwrap(await this.call('updateCampaignDisplay', { campaignId }, request));
+  }
+
+  /**
+   * Changes the reward type, reward options and variants. Optional: `rewardType`, `rewardOptions`,
+   * `variants`. (`PUT /campaigns/:campaignId/engagement-settings`)
+   */
+  async updateEngagementSettings(campaignId, request = {}) {
+    return unwrap(await this.call('updateCampaignEngagementSettings', { campaignId }, request));
+  }
+
+  /**
+   * Asks the funding business to approve a business-funded campaign with a one-time code (answer: masked
+   * target). (`POST /campaign-versions/:versionId/sponsor-activation`)
+   */
+  async requestSponsorActivation(versionId) {
+    return unwrap(await this.call('requestSponsorActivation', { versionId }));
+  }
+
+  /** Resends the business approval code. (`POST /sponsor-requests/:requestId/resend`) */
+  async resendSponsorCode(requestId) {
+    return unwrap(await this.call('resendSponsorCode', { requestId }));
+  }
+
+  /**
+   * Confirms with the code the business received; the budget is held and the campaign goes live. Body:
+   * `code`. (`POST /sponsor-requests/:requestId/confirm`)
+   */
+  async confirmSponsorCode(requestId, request) {
+    return unwrap(await this.call('confirmSponsorCode', { requestId }, request));
+  }
+
+  /** Cancels a pending business approval. (`POST /sponsor-requests/:requestId/cancel`) */
+  async cancelSponsorRequest(requestId) {
+    return unwrap(await this.call('cancelSponsorRequest', { requestId }));
+  }
+
+  /** The budget held from the business wallet and its usage. (`GET /campaigns/:campaignId/sponsor-budget`) */
+  async getSponsorBudget(campaignId) {
+    return unwrap(await this.call('getSponsorBudget', { campaignId }));
+  }
+
+  /**
+   * Raises the business-funded budget to newTotalBudgetMinor. Body: `newTotalBudgetMinor`.
+   * (`POST /campaigns/:campaignId/sponsor-budget/increase`)
+   */
+  async increaseSponsorBudget(campaignId, request) {
+    return unwrap(await this.call('increaseSponsorBudget', { campaignId }, request));
+  }
+
+  /**
+   * Lowers the business-funded budget to newTotalBudgetMinor. Body: `newTotalBudgetMinor`.
+   * (`POST /campaigns/:campaignId/sponsor-budget/decrease`)
+   */
+  async decreaseSponsorBudget(campaignId, request) {
+    return unwrap(await this.call('decreaseSponsorBudget', { campaignId }, request));
+  }
+
+  /**
+   * Engagement report of a campaign. Filters: `from`, `to`. (`GET /campaigns/:campaignId/engagement-report`)
+   */
+  async getEngagementReport(campaignId, filters = {}) {
+    return unwrap(await this.call('getCampaignEngagementReport', { campaignId, query: filters }));
   }
 }
 
@@ -747,5 +1250,12 @@ module.exports = {
   WalletPayments,
   WalletQr,
   WalletBulkPayouts,
+  WalletRewards,
+  WalletPromoCredits,
+  WalletReferrals,
+  WalletCoupons,
+  WalletQuests,
+  WalletLeaderboards,
+  WalletCampaigns,
   WalletCustomerSessions,
 };
