@@ -470,6 +470,17 @@ const WALLET_ROUTES = freeze({
     method: 'POST', path: '/api/v1/wallet/end-users/:endUserId/freeze', idempotencyKey: true,
     optional: ['reason'],
   },
+  // Close: every balance zero and nothing pending (409 WALLET_BALANCE_NOT_ZERO /
+  // WALLET_ENDUSER_PENDING_OPERATIONS). Reopen: a CLOSED end user comes back, optionally
+  // under a new `externalCustomerId` (409 WALLET_ENDUSER_EXISTS when another end user has it).
+  closeEndUser: {
+    method: 'POST', path: '/api/v1/wallet/end-users/:endUserId/close', idempotencyKey: true,
+    optional: ['reason'],
+  },
+  reopenEndUser: {
+    method: 'POST', path: '/api/v1/wallet/end-users/:endUserId/reopen', idempotencyKey: true,
+    optional: ['reason', 'externalCustomerId'],
+  },
   getBalances: { method: 'GET', path: '/api/v1/wallet/end-users/:endUserId/balances', idempotencyKey: false },
   getKycLevel: { method: 'GET', path: '/api/v1/wallet/end-users/:endUserId/kyc-level', idempotencyKey: false },
   updateKycLevel: {
@@ -621,7 +632,13 @@ const WALLET_ROUTES = freeze({
   requestPayment: {
     method: 'POST', path: '/api/v1/wallet/payments/buy', idempotencyKey: true,
     required: ['amount', 'currency', 'paymentPurpose', 'basketItems'],
-    optional: ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription'],
+    optional: ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse'],
+  },
+  // Coupon / points preview at payment: reserves nothing; fees and tax are not part of it.
+  quotePaymentDiscount: {
+    method: 'POST', path: '/api/v1/wallet/payments/quote', idempotencyKey: false,
+    required: ['amount', 'currency'],
+    optional: ['buyerWalletNo', 'buyerPhone', 'couponCode', 'pointsToUse'],
   },
   approvePayment: {
     method: 'POST', path: '/api/v1/wallet/payments/:operationId/approve', idempotencyKey: true,
@@ -629,7 +646,8 @@ const WALLET_ROUTES = freeze({
   },
   collectByCode: {
     method: 'POST', path: '/api/v1/wallet/collect', idempotencyKey: true,
-    required: ['code', 'amount', 'currency', 'basketItems'], optional: ['orderRef', 'paymentPurpose', 'locale', 'orderDescription'],
+    // No `pointsToUse`: the customer attaches points to the payment code in the app (400 WALLET_POINTS_NOT_ACCEPTED).
+    required: ['code', 'amount', 'currency', 'basketItems'], optional: ['orderRef', 'paymentPurpose', 'locale', 'orderDescription', 'couponCode'],
   },
   getPayment: { method: 'GET', path: '/api/v1/wallet/payments/:operationId', idempotencyKey: false },
   // Full or partial refund of a completed wallet payment, optionally per basket
@@ -692,7 +710,7 @@ const WALLET_ROUTES = freeze({
   // Event rewards (WALLET_SERVICE; reads and event reports)
   listRewardEventTypes: {
     method: 'GET', path: '/api/v1/wallet/reward-event-types', idempotencyKey: false,
-    query: ['programId'],
+    query: ['programId', 'status'],
   },
   submitRewardEvent: {
     method: 'POST', path: '/api/v1/wallet/reward-events', idempotencyKey: false,
@@ -734,6 +752,11 @@ const WALLET_ROUTES = freeze({
     query: ['programId', 'language'],
     requiredQuery: ['programId'],
   },
+  // The end user's reward movements, newest first, cursor paged; `kinds` comma-separated.
+  listEndUserRewardHistory: {
+    method: 'GET', path: '/api/v1/wallet/end-users/:endUserId/reward-history', idempotencyKey: false,
+    query: ['language', 'limit', 'cursor', 'kinds'],
+  },
 
   // Promo credit (granted from a campaign budget)
   grantPromoCredit: {
@@ -750,6 +773,44 @@ const WALLET_ROUTES = freeze({
     optional: ['reason'],
   },
 
+  // Unified reward ledger (every reward type, one stream; `types` comma-separated)
+  exportRewardLedger: {
+    method: 'GET', path: '/api/v1/wallet/reward-ledger/export', idempotencyKey: false,
+    query: ['from', 'to', 'campaignId', 'endUserId', 'types', 'limit', 'cursor'],
+  },
+
+  // Customer groups (segments): lists, members, bulk add / remove on a manual group
+  listSegments: {
+    method: 'GET', path: '/api/v1/wallet/segments', idempotencyKey: false,
+    query: ['programId'],
+  },
+  listSegmentMembers: {
+    method: 'GET', path: '/api/v1/wallet/segments/:segmentId/members', idempotencyKey: false,
+    query: ['limit', 'cursor'],
+  },
+  addSegmentMembers: {
+    method: 'POST', path: '/api/v1/wallet/segments/:segmentId/members', idempotencyKey: true,
+    required: ['endUserIds', 'reason'],
+  },
+  removeSegmentMembers: {
+    method: 'POST', path: '/api/v1/wallet/segments/:segmentId/members/remove', idempotencyKey: true,
+    required: ['endUserIds', 'reason'],
+  },
+
+  // Loyalty: summary (points, expiring points, tier, badges), points ledger, redeem
+  getLoyaltySummary: {
+    method: 'GET', path: '/api/v1/wallet/end-users/:endUserId/loyalty', idempotencyKey: false,
+    query: ['loyaltyProgramId', 'expiringWithinDays'],
+  },
+  listLoyaltyLedger: {
+    method: 'GET', path: '/api/v1/wallet/end-users/:endUserId/loyalty/ledger', idempotencyKey: false,
+    query: ['loyaltyProgramId', 'limit', 'cursor'],
+  },
+  redeemLoyaltyPoints: {
+    method: 'POST', path: '/api/v1/wallet/end-users/:endUserId/loyalty/redeem', idempotencyKey: true,
+    required: ['loyaltyProgramId', 'walletAccountId', 'points'],
+  },
+
   // Referrals (invite and earn)
   getOrCreateReferralCode: { method: 'POST', path: '/api/v1/wallet/end-users/:endUserId/referral-code', idempotencyKey: false },
   setCustomReferralCode: {
@@ -764,6 +825,8 @@ const WALLET_ROUTES = freeze({
   createReferralInvite: {
     method: 'POST', path: '/api/v1/wallet/end-users/:endUserId/referral-invites', idempotencyKey: false,
     required: ['phone'],
+    // `sendSms: true`: Lunixi sends the invite SMS with the SMS provider the business set up in the panel.
+    optional: ['sendSms', 'language'],
   },
   listReferralInvites: {
     method: 'GET', path: '/api/v1/wallet/end-users/:endUserId/referral-invites', idempotencyKey: false,
@@ -889,6 +952,8 @@ const WALLET_ROUTES = freeze({
     method: 'POST', path: '/api/v1/wallet/campaigns/:campaignId/status', idempotencyKey: false,
     required: ['targetStatus'],
   },
+  // Resumes a paused campaign on its approved version (not a new go-live).
+  resumeCampaign: { method: 'POST', path: '/api/v1/wallet/campaigns/:campaignId/resume', idempotencyKey: false },
   updateCampaignDisplay: {
     method: 'PUT', path: '/api/v1/wallet/campaigns/:campaignId/display', idempotencyKey: false,
     required: ['displayMetadata'],
@@ -896,6 +961,12 @@ const WALLET_ROUTES = freeze({
   updateCampaignEngagementSettings: {
     method: 'PUT', path: '/api/v1/wallet/campaigns/:campaignId/engagement-settings', idempotencyKey: false,
     optional: ['rewardType', 'rewardOptions', 'variants'],
+  },
+  // Payment-time use of a coupon campaign's coupons (also on a live campaign).
+  updateCampaignCouponPaymentSettings: {
+    method: 'PUT', path: '/api/v1/wallet/campaigns/:campaignId/coupon-payment', idempotencyKey: false,
+    required: ['usableAtPayment'],
+    optional: ['minPaymentAmountMinor'],
   },
   requestSponsorActivation: { method: 'POST', path: '/api/v1/wallet/campaign-versions/:versionId/sponsor-activation', idempotencyKey: false },
   resendSponsorCode: { method: 'POST', path: '/api/v1/wallet/sponsor-requests/:requestId/resend', idempotencyKey: false },
@@ -916,6 +987,27 @@ const WALLET_ROUTES = freeze({
   getCampaignEngagementReport: {
     method: 'GET', path: '/api/v1/wallet/campaigns/:campaignId/engagement-report', idempotencyKey: false,
     query: ['from', 'to'],
+  },
+  // Budget change of a live campaign you fund yourself (not business-funded); another person approves it in the panel.
+  requestCampaignBudgetChange: {
+    method: 'POST', path: '/api/v1/wallet/campaigns/:campaignId/budget-changes', idempotencyKey: false,
+    required: ['newBudgetMinor', 'reason'],
+  },
+  listCampaignBudgetChanges: {
+    method: 'GET', path: '/api/v1/wallet/campaigns/:campaignId/budget-changes', idempotencyKey: false,
+    query: ['status', 'limit'],
+  },
+  // Campaign announcement: sent once when the campaign first goes live (or at `sendAt`, whichever is later);
+  // changeable only before that.
+  getCampaignAnnouncement: { method: 'GET', path: '/api/v1/wallet/campaigns/:campaignId/announcement', idempotencyKey: false },
+  setCampaignAnnouncement: {
+    method: 'PUT', path: '/api/v1/wallet/campaigns/:campaignId/announcement', idempotencyKey: false,
+    required: ['channels', 'audience', 'title', 'body'], optional: ['segmentId', 'sendAt'],
+  },
+  removeCampaignAnnouncement: { method: 'DELETE', path: '/api/v1/wallet/campaigns/:campaignId/announcement', idempotencyKey: false },
+  previewCampaignAnnouncement: {
+    method: 'POST', path: '/api/v1/wallet/campaigns/:campaignId/announcement/preview', idempotencyKey: false,
+    required: ['channels', 'audience', 'title', 'body'], optional: ['segmentId', 'sendAt'],
   },
 
   // Top-up by open banking / request-to-pay / shopping loan (`method`); the loan steps follow

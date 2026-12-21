@@ -4007,6 +4007,94 @@ export interface WalletPaymentWebhookBasketFields {
   basketDigest?: string | null;
   basketTruncated?: true;
 }
+/** `type` of a coupon / points discount line at payment. */
+export type WalletPaymentDiscountType = 'COUPON' | 'POINTS';
+/** `status` of a discount line: reserved with the request, applied on completion, released, refunded. */
+export type WalletPaymentDiscountStatus = 'RESERVED' | 'APPLIED' | 'RELEASED' | 'REFUNDED';
+/** A coupon / points discount line of a wallet payment (`discounts[]` in answers and operation reads). */
+export interface WalletPaymentDiscount {
+  type: WalletPaymentDiscountType | (string & {});
+  code: string | null;
+  points: string | null;
+  /** Minor-unit string. */
+  amount: string;
+  campaignId: string | null;
+  status: WalletPaymentDiscountStatus | (string & {});
+  refundedAmount: string;
+  pointsRestored: string | null;
+}
+/** Discount fields of a payment answer (`payments.request`, `payments.collect`). */
+export interface WalletPaymentDiscountFields {
+  /** `"0"` without a discount. */
+  discountTotal: string;
+  /** Taken from the buyer's balance: total with fee and tax minus `discountTotal`. */
+  customerCharge: string | null;
+  discounts: WalletPaymentDiscount[];
+}
+/** Discount fields of `operation` in `payments.get` / `operations.get`. */
+export interface WalletOperationDiscountFields {
+  /** `"0"` without a discount on a wallet payment; `null` on other operations. */
+  discountAmount: string | null;
+  discounts: WalletPaymentDiscount[];
+}
+/**
+ * Discount fields of `wallet.payment.completed` (under the delivery's `data`):
+ * present only on a payment with a coupon or points.
+ */
+export interface WalletPaymentWebhookDiscountFields {
+  discountTotal?: string;
+  discounts?: Array<{ type: WalletPaymentDiscountType | (string & {}); code?: string; points?: string; amount: string; campaignId?: string }>;
+}
+/** `data` of `wallet.coupon.redeemed`; a coupon used at payment adds `channel: 'PAYMENT'`, `operationId`, `discountAmount`, `currency`. */
+export interface WalletCouponRedeemedEventData extends JsonObject {
+  programId: string;
+  redemptionId: string;
+  campaignId: string;
+  couponCodeId: string | null;
+  endUserId: string;
+  channel: string;
+  grantId: string | null;
+  variant: string | null;
+  operationId?: string;
+  discountAmount?: string;
+  currency?: string;
+}
+/** `data` of `wallet.campaign.budget_changed`: an approved budget change was applied. */
+export interface WalletCampaignBudgetChangedEventData extends JsonObject {
+  programId: string;
+  campaignId: string;
+  budgetChangeId: string;
+  previousBudgetMinor: string;
+  totalBudgetMinor: string;
+  budgetSpentMinor: string;
+  payerType: string;
+  asset: string;
+  requestedBy: string;
+  approvedBy: string;
+}
+/** Coupon / points preview at payment (`payments.quote`). */
+export interface WalletPaymentDiscountQuoteRequest {
+  amount: WalletAmount;
+  currency: string;
+  buyerWalletNo?: string;
+  buyerPhone?: string;
+  couponCode?: string;
+  /** Positive integer string; omit to read only `maxUsablePoints`. */
+  pointsToUse?: string;
+}
+/** `data` of `payments.quote()`; amounts are minor-unit strings. */
+export interface WalletPaymentDiscountQuote extends JsonObject {
+  amount: string;
+  couponDiscount: string;
+  couponCampaignId: string | null;
+  pointsUsed: string;
+  pointsValue: string;
+  discountTotal: string;
+  remainingAmount: string;
+  maxUsablePoints: string;
+  pointsBalance: string;
+  pointsPerMinor: string | null;
+}
 export interface WalletPaymentRequest {
   buyerWalletNo?: string;
   buyerPhone?: string;
@@ -4022,6 +4110,10 @@ export interface WalletPaymentRequest {
   basketItems: Array<WalletBasketItemInput | BasketItem>;
   /** Order title on the buyer's approval screen, receipt and operation lists (at most 140 characters). */
   orderDescription?: string;
+  /** Coupon applied at payment (4-32 letters, digits, spaces, hyphens). */
+  couponCode?: string;
+  /** Loyalty points used at payment (positive integer string). */
+  pointsToUse?: string;
 }
 export interface WalletPaymentApproveRequest {
   buyerEndUserId: string;
@@ -4089,6 +4181,8 @@ export interface WalletCollectRequest {
   /** The lines of the till receipt; the prices add up to `amount`. */
   basketItems: Array<WalletBasketItemInput | BasketItem>;
   orderDescription?: string;
+  /** Coupon applied at payment. Points are attached to the payment code by the customer, not sent here. */
+  couponCode?: string;
 }
 export interface WalletCreateQrRequest {
   qrType: WalletQrTypeValue;
@@ -4136,6 +4230,10 @@ export class WalletEndUsers {
   get(endUserId: string): Promise<JsonObject>;
   getByExternalId(externalCustomerId: string, programId?: string): Promise<JsonObject>;
   freeze(endUserId: string, options: { reason?: string } | undefined, idempotencyKey: string): Promise<JsonObject>;
+  /** Every balance zero and nothing pending (409 `WALLET_BALANCE_NOT_ZERO` / `WALLET_ENDUSER_PENDING_OPERATIONS`). */
+  close(endUserId: string, options: { reason?: string } | undefined, idempotencyKey: string): Promise<JsonObject>;
+  /** A CLOSED end user comes back; 409 `WALLET_ENDUSER_EXISTS` carries `WalletEndUserExistsDetails`. */
+  reopen(endUserId: string, options: { reason?: string; externalCustomerId?: string } | undefined, idempotencyKey: string): Promise<JsonObject>;
   getBalances(endUserId: string): Promise<JsonObject>;
   getKycLevel(endUserId: string): Promise<JsonObject>;
   updateKycLevel(endUserId: string, request: WalletUpdateKycLevelRequest, idempotencyKey: string): Promise<JsonObject>;
@@ -4192,9 +4290,11 @@ export class WalletTopups {
   startLoan(operationId: string, request: { offerId: string }, idempotencyKey: string): Promise<JsonObject>;
 }
 export class WalletPayments {
-  request(request: WalletPaymentRequest, idempotencyKey: string): Promise<JsonObject>;
+  request(request: WalletPaymentRequest, idempotencyKey: string): Promise<JsonObject & WalletPaymentDiscountFields>;
+  /** Coupon / points preview; reserves nothing, fees and tax not included. */
+  quote(request: WalletPaymentDiscountQuoteRequest): Promise<WalletPaymentDiscountQuote>;
   approve(operationId: string, request: WalletPaymentApproveRequest, idempotencyKey: string): Promise<JsonObject>;
-  collect(request: WalletCollectRequest, idempotencyKey: string): Promise<JsonObject>;
+  collect(request: WalletCollectRequest, idempotencyKey: string): Promise<JsonObject & WalletPaymentDiscountFields>;
   get(operationId: string): Promise<JsonObject>;
   /** Full refund; the key is the refund's identity (retry with the same key). */
   refund(operationId: string, request: WalletPaymentRefundRequest | undefined, idempotencyKey: string): Promise<WalletPaymentRefundResult>;
@@ -4223,7 +4323,7 @@ export class WalletBulkPayouts {
 
 /** Event rewards: report customer events, read the rewards they earned, export grants. */
 export class WalletRewards {
-  listEventTypes(filters?: { programId?: string }): Promise<WalletPage>;
+  listEventTypes(filters?: { programId?: string; status?: WalletRewardEventTypeStatus }): Promise<WalletPage>;
   submitEvent(request: { programId: string; eventTypeCode: string; eventId: string; endUserId: string; occurredAt: string; attributes?: JsonObject; triggeringOperationId?: string; deviceRef?: string; attestation?: string }): Promise<JsonObject>;
   dryRunEvent(request: { programId: string; eventTypeCode: string; eventId: string; endUserId: string; occurredAt: string; attributes?: JsonObject; triggeringOperationId?: string; deviceRef?: string; attestation?: string }): Promise<JsonObject>;
   attestEvent(rewardEventId: string, request: { attestation: string }): Promise<JsonObject>;
@@ -4233,7 +4333,59 @@ export class WalletRewards {
   listAwards(filters?: { campaignId?: string; status?: string; endUserId?: string; beneficiaryRole?: string; limit?: number }): Promise<WalletPage>;
   listGrants(filters?: { campaignId?: string; endUserId?: string; status?: string; sourceKind?: string; limit?: number }): Promise<WalletPage>;
   exportGrants(filters?: { from?: string; to?: string; campaignId?: string; limit?: number; cursor?: string }): Promise<JsonObject>;
+  /** Every reward type in one stream (`GET /reward-ledger/export`); `types` comma-separated. */
+  exportLedger(filters?: { from?: string; to?: string; campaignId?: string; endUserId?: string; types?: string; limit?: number; cursor?: string }): Promise<JsonObject>;
   getEarnOpportunities(endUserId: string, filters: { programId: string; language?: string }): Promise<JsonObject>;
+  /** The end user's reward movements, newest first (`GET /end-users/:endUserId/reward-history`); `kinds` comma-separated. */
+  listHistory(endUserId: string, filters?: { language?: string; limit?: number; cursor?: string; kinds?: string }): Promise<WalletPage>;
+}
+
+/** `status` filter of `rewards.listEventTypes`; `ARCHIVED` is a removed type that had history. */
+export type WalletRewardEventTypeStatus = 'ACTIVE' | 'DISABLED' | 'ARCHIVED';
+/** An item of `rewards.listHistory()`; amounts are minor-unit strings. */
+export interface WalletRewardHistoryItem extends JsonObject {
+  id: string;
+  occurredAt: string;
+  rewardKind: string;
+  rewardForm: string | null;
+  amountMinor: string;
+  asset: string;
+  status: string;
+  payableAt: string | null;
+  campaignId: string | null;
+  /** The campaign's internal name (business only; not shown to the customer). */
+  campaignName: string | null;
+  title: string | null;
+  description: string | null;
+  counterpartyName: string | null;
+  relatedOperationId: string | null;
+}
+/**
+ * `error.response.details` of 409 `WALLET_ENDUSER_EXISTS` (`endUsers.create`, `endUsers.reopen`): the end user
+ * that already has the phone / external id. A CLOSED one can be reopened with `endUsers.reopen`. Absent in the
+ * rare race where the match could not be read.
+ */
+export interface WalletEndUserExistsDetails {
+  endUserId: string;
+  status: WalletEndUserStatusValue | (string & {});
+  matchedBy: string;
+}
+
+export type WalletRewardLedgerType = 'CASHBACK' | 'EVENT' | 'REFERRAL' | 'PROMO_CREDIT' | 'COUPON' | 'QUEST' | 'LEADERBOARD' | 'BADGE';
+
+/** Customer groups (segments): lists, members, bulk add / remove (up to 1000) on a manually managed group. */
+export class WalletSegments {
+  list(filters?: { programId?: string }): Promise<WalletPage>;
+  listMembers(segmentId: string, filters?: { limit?: number; cursor?: string }): Promise<WalletPage>;
+  addMembers(segmentId: string, request: { endUserIds: string[]; reason: string }, idempotencyKey: string): Promise<JsonObject>;
+  removeMembers(segmentId: string, request: { endUserIds: string[]; reason: string }, idempotencyKey: string): Promise<JsonObject>;
+}
+
+/** Loyalty of an end user: summary (points, expiring points, tier, badges), points ledger and redeem. */
+export class WalletLoyalty {
+  getSummary(endUserId: string, filters?: { loyaltyProgramId?: string; expiringWithinDays?: number }): Promise<JsonObject>;
+  listLedger(endUserId: string, filters?: { loyaltyProgramId?: string; limit?: number; cursor?: string }): Promise<WalletPage>;
+  redeem(endUserId: string, request: { loyaltyProgramId: string; walletAccountId: string; points: string }, idempotencyKey: string): Promise<JsonObject>;
 }
 
 /** Promo credit: grant a campaign credit to an end user, list and reverse it. */
@@ -4248,7 +4400,8 @@ export class WalletReferrals {
   getOrCreateCode(endUserId: string): Promise<JsonObject>;
   setCustomCode(endUserId: string, request: { referralCode: string; campaignId?: string }): Promise<JsonObject>;
   getSummary(endUserId: string, filters?: { language?: string }): Promise<JsonObject>;
-  createInvite(endUserId: string, request: { phone: string }): Promise<JsonObject>;
+  /** `sendSms: true`: Lunixi sends the invite SMS with your SMS provider; the answer's `smsStatus` is `QUEUED` (else `null`). */
+  createInvite(endUserId: string, request: { phone: string; sendSms?: boolean; language?: string }): Promise<JsonObject>;
   listInvites(endUserId: string, filters?: { limit?: number }): Promise<WalletPage>;
   validateCode(code: string, filters: { programId: string; language?: string }): Promise<JsonObject>;
   attach(request: { refereeEndUserId: string; referralCode?: string; referrerEndUserId?: string; deviceRef?: string }): Promise<JsonObject>;
@@ -4295,8 +4448,12 @@ export class WalletCampaigns {
   updateVersion(versionId: string, request?: { ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; rewardConfig?: JsonObject }): Promise<JsonObject>;
   submitVersion(versionId: string): Promise<JsonObject>;
   setStatus(campaignId: string, request: { targetStatus: string }): Promise<JsonObject>;
+  /** Resumes a paused campaign on its approved version (not a new go-live). */
+  resume(campaignId: string): Promise<JsonObject>;
   updateDisplay(campaignId: string, request: { displayMetadata: JsonObject }): Promise<JsonObject>;
   updateEngagementSettings(campaignId: string, request?: { rewardType?: string; rewardOptions?: JsonObject; variants?: JsonObject[] }): Promise<JsonObject>;
+  /** Payment-time use of the campaign's coupons; `minPaymentAmountMinor` only when on. */
+  updateCouponPaymentSettings(campaignId: string, request: { usableAtPayment: boolean; minPaymentAmountMinor?: string }): Promise<{ campaign: JsonObject; couponPayment: { usableAtPayment: boolean; minPaymentAmountMinor: string | null } }>;
   requestSponsorActivation(versionId: string): Promise<JsonObject>;
   resendSponsorCode(requestId: string): Promise<JsonObject>;
   confirmSponsorCode(requestId: string, request: { code: string }): Promise<JsonObject>;
@@ -4305,6 +4462,68 @@ export class WalletCampaigns {
   increaseSponsorBudget(campaignId: string, request: { newTotalBudgetMinor: string }): Promise<JsonObject>;
   decreaseSponsorBudget(campaignId: string, request: { newTotalBudgetMinor: string }): Promise<JsonObject>;
   getEngagementReport(campaignId: string, filters?: { from?: string; to?: string }): Promise<JsonObject>;
+  /** New total budget of a live campaign you fund yourself; approved in the panel by another person. */
+  requestBudgetChange(campaignId: string, request: { newBudgetMinor: string; reason: string }): Promise<{ change: WalletCampaignBudgetChange }>;
+  listBudgetChanges(campaignId: string, filters?: { status?: WalletCampaignBudgetChangeStatus; limit?: number }): Promise<{ changes: WalletCampaignBudgetChange[] }>;
+  getAnnouncement(campaignId: string): Promise<WalletCampaignAnnouncementState>;
+  setAnnouncement(campaignId: string, request: WalletCampaignAnnouncementRequest): Promise<WalletCampaignAnnouncementState>;
+  removeAnnouncement(campaignId: string): Promise<WalletCampaignAnnouncementState>;
+  previewAnnouncement(campaignId: string, request: WalletCampaignAnnouncementRequest): Promise<WalletCampaignAnnouncementPreview>;
+}
+
+export type WalletCampaignBudgetChangeStatus = 'PENDING' | 'APPLIED' | 'REJECTED' | 'CANCELLED';
+/** A campaign budget change request and its decision; amounts are minor-unit strings. */
+export interface WalletCampaignBudgetChange extends JsonObject {
+  id: string;
+  campaignId: string;
+  status: WalletCampaignBudgetChangeStatus | (string & {});
+  previousBudgetMinor: string;
+  newBudgetMinor: string;
+  spentAtRequestMinor: string;
+  asset: string;
+  reason: string;
+  requestedBy: string;
+  /** `PANEL` or `API`. */
+  requestChannel: string;
+  decidedBy: string | null;
+  decisionNote: string | null;
+  requestedAt: string;
+  decidedAt: string | null;
+}
+export type WalletCampaignAnnouncementChannel = 'IN_APP' | 'EMAIL' | 'SMS';
+export type WalletCampaignAnnouncementAudience = 'CAMPAIGN_ELIGIBLE' | 'SEGMENT';
+/** Body of `campaigns.setAnnouncement` / `campaigns.previewAnnouncement`. */
+export interface WalletCampaignAnnouncementRequest {
+  /** 1-3 distinct channels. */
+  channels: WalletCampaignAnnouncementChannel[];
+  audience: WalletCampaignAnnouncementAudience;
+  /** Customer group; required with `audience: 'SEGMENT'`, refused otherwise. */
+  segmentId?: string;
+  /** 1-160 characters, one line. */
+  title: string;
+  /** 1-4000 characters; at most 320 with `SMS`. */
+  body: string;
+  /**
+   * Scheduled send time, ISO 8601 with a time zone (e.g. `2027-03-01T09:00:00+03:00`). Omitted or `null`: sent when
+   * the campaign first goes live; otherwise at the later of first go-live and `sendAt`. Must be in the future, before
+   * the campaign end and at most 365 days after the campaign start. Preview only checks the format.
+   */
+  sendAt?: string | null;
+}
+/** Answer of `campaigns.getAnnouncement` / `setAnnouncement` / `removeAnnouncement`. */
+export interface WalletCampaignAnnouncementState extends JsonObject {
+  /** `status`: `PENDING`, `SENDING`, `SENT`, `SKIPPED`, `CANCELLED`; `sendAt`: ISO time or `null` (on go-live). */
+  announcement: JsonObject | null;
+  /** Whether the announcement can change now. */
+  editable: boolean;
+}
+/** Answer of `campaigns.previewAnnouncement`; nothing is saved. */
+export interface WalletCampaignAnnouncementPreview extends JsonObject {
+  recipients: number;
+  byChannel: { [channel: string]: number };
+  scanned: number;
+  /** `true`: the first 50,000 consenting customers were scanned and the total is higher. */
+  capped: boolean;
 }
 
 // ── Wallet customer session (merchant-vouched) + portal ──────────────────────
@@ -4683,6 +4902,8 @@ export class WalletClient {
   readonly bulkPayouts: WalletBulkPayouts;
   readonly rewards: WalletRewards;
   readonly promoCredits: WalletPromoCredits;
+  readonly segments: WalletSegments;
+  readonly loyalty: WalletLoyalty;
   readonly referrals: WalletReferrals;
   readonly coupons: WalletCoupons;
   readonly quests: WalletQuests;

@@ -74,6 +74,8 @@ class WalletClient {
     this.bulkPayouts = new WalletBulkPayouts(call);
     this.rewards = new WalletRewards(call);
     this.promoCredits = new WalletPromoCredits(call);
+    this.segments = new WalletSegments(call);
+    this.loyalty = new WalletLoyalty(call);
     this.referrals = new WalletReferrals(call);
     this.coupons = new WalletCoupons(call);
     this.quests = new WalletQuests(call);
@@ -157,6 +159,26 @@ class WalletEndUsers {
 
   async freeze(endUserId, { reason } = {}, idempotencyKey) {
     return unwrap(await this.call('freezeEndUser', { endUserId }, compact({ reason }), idempotencyKey));
+  }
+
+  /**
+   * Closes the end user: every balance must be zero (409 `WALLET_BALANCE_NOT_ZERO`) and nothing may be
+   * pending (409 `WALLET_ENDUSER_PENDING_OPERATIONS`); pending rewards are taken back. Optional `reason`.
+   * The Idempotency-Key is required. Returns `{ endUser }`. (`POST /end-users/:endUserId/close`)
+   */
+  async close(endUserId, { reason } = {}, idempotencyKey) {
+    return unwrap(await this.call('closeEndUser', { endUserId }, compact({ reason }), idempotencyKey));
+  }
+
+  /**
+   * Reopens a CLOSED end user (a returning customer). Optional `reason`; optional `externalCustomerId`
+   * links the customer's new number at your business (kept as it is when omitted). When another end user
+   * already has that number the gateway answers 409 `WALLET_ENDUSER_EXISTS` with
+   * `details: { endUserId, status, matchedBy }`. The Idempotency-Key is required. Returns `{ endUser }`.
+   * (`POST /end-users/:endUserId/reopen`)
+   */
+  async reopen(endUserId, { reason, externalCustomerId } = {}, idempotencyKey) {
+    return unwrap(await this.call('reopenEndUser', { endUserId }, compact({ reason, externalCustomerId }), idempotencyKey));
   }
 
   async getBalances(endUserId) {
@@ -427,9 +449,24 @@ class WalletPayments {
    * Asks the buyer (by wallet number or phone) to pay; approve with `approve()`.
    * `basketItems` is required (at least one item, prices adding up to
    * `amount`); `orderDescription` is the order title the buyer sees.
+   * Optional `couponCode` and `pointsToUse` (positive integer string) apply a
+   * coupon and loyalty points at payment: the answer adds `discountTotal`,
+   * `customerCharge` (taken from the buyer's balance: `buyerTotalCharge` −
+   * `discountTotal`) and `discounts`. The business receives the full `amount`.
    */
   async request(request, idempotencyKey) {
     return unwrap(await this.call('requestPayment', {}, request, idempotencyKey));
+  }
+
+  /**
+   * Coupon / points preview at payment (`POST /payments/quote`): the coupon
+   * discount, the points used and their value, the remaining amount and the
+   * most points usable. Body: `amount`, `currency`; optional `buyerWalletNo`,
+   * `buyerPhone`, `couponCode`, `pointsToUse` (omit it to read only
+   * `maxUsablePoints`). Reserves nothing; fees and tax are not part of it.
+   */
+  async quote(request) {
+    return unwrap(await this.call('quotePaymentDiscount', {}, request));
   }
 
   async approve(operationId, request, idempotencyKey) {
@@ -440,6 +477,10 @@ class WalletPayments {
    * Collects with the payment code the buyer shows (customer-presented).
    * `basketItems` is required: the lines of the till receipt, prices adding up
    * to `amount`. A basket error is answered before the code is used up.
+   * Optional `couponCode` applies a coupon at payment; points are chosen by
+   * the customer when creating the code (`pointsToUse` here is refused, 400
+   * `WALLET_POINTS_NOT_ACCEPTED`). The answer carries `discountTotal`,
+   * `customerCharge` and `discounts`.
    */
   async collect(request, idempotencyKey) {
     return unwrap(await this.call('collectByCode', {}, request, idempotencyKey));
@@ -448,7 +489,8 @@ class WalletPayments {
   /**
    * `{ operation, history }`. `operation` carries `basketItems` (with
    * `lineNo`), `orderDescription`, `basketItemCount` and `basketDigest`; all
-   * four are `null` without a basket.
+   * four are `null` without a basket. `discountAmount` is the coupon / points
+   * discount (`"0"` without one) and `discounts` its lines (empty array).
    */
   async get(operationId) {
     return unwrap(await this.call('getPayment', { operationId }));
@@ -579,7 +621,10 @@ class WalletBulkPayouts {
 class WalletRewards {
   constructor(call) { this.call = call; }
 
-  /** Reward event types defined for your program. Filters: `programId`. (`GET /reward-event-types`) */
+  /**
+   * Reward event types defined for your program. Filters: `programId`, `status` (`ACTIVE`, `DISABLED`,
+   * `ARCHIVED`; all, archived included, when omitted). (`GET /reward-event-types`)
+   */
   async listEventTypes(filters = {}) {
     return toPage(await this.call('listRewardEventTypes', { query: filters }));
   }
@@ -656,11 +701,102 @@ class WalletRewards {
   }
 
   /**
+   * The unified reward ledger: every reward type (cashback, event, referral, promo credit, coupon, quest,
+   * leaderboard, badge) in one stream, oldest first. Filters: `from`, `to` (window at most 366 days),
+   * `campaignId`, `endUserId`, `types` (comma-separated, e.g. `CASHBACK,BADGE`), `limit` (1-1000),
+   * `cursor`. Returns `{ rows, nextCursor }`; amounts are minor-unit strings. Permission
+   * `wallet:report:read`. (`GET /reward-ledger/export`)
+   */
+  async exportLedger(filters = {}) {
+    return unwrap(await this.call('exportRewardLedger', { query: filters }));
+  }
+
+  /**
    * What the end user can earn now (campaigns open to them). Filters: `programId`, `language` (`programId`
    * required). (`GET /end-users/:endUserId/earn-opportunities`)
    */
   async getEarnOpportunities(endUserId, filters = {}) {
     return unwrap(await this.call('getEarnOpportunities', { endUserId, query: filters }));
+  }
+
+  /**
+   * The end user's reward movements (cashback, event reward, referral, promo credit, coupon, quest,
+   * leaderboard), newest first. Filters: `language`, `limit` (1-100), `cursor`, `kinds` (comma-separated,
+   * e.g. `CASHBACK,EVENT,REFERRAL`, at most 10). Items carry `rewardKind`, `amountMinor`, `asset`, `status`,
+   * `campaignId`, `campaignName`, `title`, `description`. Permission `wallet:enduser:read`.
+   * (`GET /end-users/:endUserId/reward-history`)
+   */
+  async listHistory(endUserId, filters = {}) {
+    return toPage(await this.call('listEndUserRewardHistory', { endUserId, query: filters }));
+  }
+}
+
+/**
+ * Customer groups (segments): list groups and members, add or remove up to 1000 customers per request on a
+ * manually managed group. Permissions `wallet:segment:read` / `wallet:segment:write`.
+ */
+class WalletSegments {
+  constructor(call) { this.call = call; }
+
+  /** Customer groups. Filter: `programId`. (`GET /segments`) */
+  async list(filters = {}) {
+    return toPage(await this.call('listSegments', { query: filters }));
+  }
+
+  /** Members of a group, cursor paged. Filters: `limit` (1-200), `cursor`. (`GET /segments/:segmentId/members`) */
+  async listMembers(segmentId, filters = {}) {
+    return toPage(await this.call('listSegmentMembers', { segmentId, query: filters }));
+  }
+
+  /**
+   * Adds customers to a manually managed group. Body: `endUserIds` (1-1000), `reason` (3-400 characters).
+   * Row results: `ADDED`, `ALREADY_MEMBER`, `NOT_FOUND`. The Idempotency-Key is required.
+   * (`POST /segments/:segmentId/members`)
+   */
+  async addMembers(segmentId, request, idempotencyKey) {
+    return unwrap(await this.call('addSegmentMembers', { segmentId }, request, idempotencyKey));
+  }
+
+  /**
+   * Removes customers from a manually managed group. Body: `endUserIds` (1-1000), `reason`. Row results:
+   * `REMOVED`, `NOT_MEMBER`. The Idempotency-Key is required. (`POST /segments/:segmentId/members/remove`)
+   */
+  async removeMembers(segmentId, request, idempotencyKey) {
+    return unwrap(await this.call('removeSegmentMembers', { segmentId }, request, idempotencyKey));
+  }
+}
+
+/**
+ * Loyalty of an end user: points, points about to expire, tier and distance to the next tier, badges, the
+ * points ledger, and converting points into balance on the customer's own wallet account. Permissions
+ * `wallet:loyalty:read` / `wallet:loyalty:redeem`.
+ */
+class WalletLoyalty {
+  constructor(call) { this.call = call; }
+
+  /**
+   * Points balance per loyalty program with the points expiring within `expiringWithinDays` (1-366, default
+   * 30), tier with `nextTier`, and badges. Filter: `loyaltyProgramId`. (`GET /end-users/:endUserId/loyalty`)
+   */
+  async getSummary(endUserId, filters = {}) {
+    return unwrap(await this.call('getLoyaltySummary', { endUserId, query: filters }));
+  }
+
+  /**
+   * Points movements, newest first. Filters: `loyaltyProgramId` (required when the program has several
+   * loyalty programs), `limit` (1-200), `cursor`. (`GET /end-users/:endUserId/loyalty/ledger`)
+   */
+  async listLedger(endUserId, filters = {}) {
+    return toPage(await this.call('listLoyaltyLedger', { endUserId, query: filters }));
+  }
+
+  /**
+   * Converts points into balance on the customer's own wallet account, at the program's rate. Body:
+   * `loyaltyProgramId`, `walletAccountId`, `points` (positive integer string). The Idempotency-Key is
+   * required. (`POST /end-users/:endUserId/loyalty/redeem`)
+   */
+  async redeem(endUserId, request, idempotencyKey) {
+    return unwrap(await this.call('redeemLoyaltyPoints', { endUserId }, request, idempotencyKey));
   }
 }
 
@@ -706,16 +842,19 @@ class WalletReferrals {
   }
 
   /**
-   * The end user's referral summary (code, invites, rewards). Filters: `language`.
-   * (`GET /end-users/:endUserId/referral`)
+   * The end user's referral summary (code, invites, rewards). `rewardAvailable`: the referral campaign is
+   * live and its budget is not used up. Filters: `language`. (`GET /end-users/:endUserId/referral`)
    */
   async getSummary(endUserId, filters = {}) {
     return unwrap(await this.call('getEndUserReferral', { endUserId, query: filters }));
   }
 
   /**
-   * Invites a phone number on behalf of the end user. Body: `phone`.
-   * (`POST /end-users/:endUserId/referral-invites`)
+   * Invites a phone number on behalf of the end user. Body: `phone`; optional `sendSms` (`true`: Lunixi sends
+   * the invite SMS with the SMS provider your business set up in the panel; without one, 422 and no invite
+   * is recorded) and `language` (of the SMS text). Returns `{ invite, smsStatus }`; `smsStatus` is `null`
+   * without `sendSms`, otherwise `QUEUED`; the outcome arrives as `wallet.referral.invite_sms_sent` /
+   * `wallet.referral.invite_sms_failed`. (`POST /end-users/:endUserId/referral-invites`)
    */
   async createInvite(endUserId, request) {
     return unwrap(await this.call('createReferralInvite', { endUserId }, request));
@@ -967,6 +1106,15 @@ class WalletCampaigns {
   }
 
   /**
+   * Resumes a paused campaign on its approved version (PAUSED → ACTIVE); not a new go-live, which stays
+   * four-eyes. Refused when the end date has passed (409 `WALLET_CAMPAIGN_ENDS_AT_PASSED`) or the budget is
+   * used up (409 `WALLET_CAMPAIGN_BUDGET_EXHAUSTED`). (`POST /campaigns/:campaignId/resume`)
+   */
+  async resume(campaignId) {
+    return unwrap(await this.call('resumeCampaign', { campaignId }));
+  }
+
+  /**
    * Replaces what the customer sees (displayMetadata). Body: `displayMetadata`.
    * (`PUT /campaigns/:campaignId/display`)
    */
@@ -980,6 +1128,17 @@ class WalletCampaigns {
    */
   async updateEngagementSettings(campaignId, request = {}) {
     return unwrap(await this.call('updateCampaignEngagementSettings', { campaignId }, request));
+  }
+
+  /**
+   * Turns payment-time use of a coupon campaign's coupons on or off, also on a live campaign. Body:
+   * `usableAtPayment` (boolean); optional `minPaymentAmountMinor` (positive integer string, only when on;
+   * omitted = no minimum). Turning it on needs a cash reward and a named payer account. Returns
+   * `{ campaign, couponPayment: { usableAtPayment, minPaymentAmountMinor } }`.
+   * (`PUT /campaigns/:campaignId/coupon-payment`)
+   */
+  async updateCouponPaymentSettings(campaignId, request) {
+    return unwrap(await this.call('updateCampaignCouponPaymentSettings', { campaignId }, request));
   }
 
   /**
@@ -1034,6 +1193,56 @@ class WalletCampaigns {
    */
   async getEngagementReport(campaignId, filters = {}) {
     return unwrap(await this.call('getCampaignEngagementReport', { campaignId, query: filters }));
+  }
+
+  /**
+   * Requests a new total budget for a live campaign you fund yourself (not business-funded); another
+   * authorised person approves it in the panel. Body: `newBudgetMinor` (positive integer string, not below
+   * spent + reserved), `reason` (3-400 characters). Returns `{ change }`.
+   * (`POST /campaigns/:campaignId/budget-changes`)
+   */
+  async requestBudgetChange(campaignId, request) {
+    return unwrap(await this.call('requestCampaignBudgetChange', { campaignId }, request));
+  }
+
+  /**
+   * Budget change requests of a campaign and their decisions, newest first. Filters: `status` (`PENDING`,
+   * `APPLIED`, `REJECTED`, `CANCELLED`), `limit` (1-100, default 20). Returns `{ changes }`.
+   * (`GET /campaigns/:campaignId/budget-changes`)
+   */
+  async listBudgetChanges(campaignId, filters = {}) {
+    return unwrap(await this.call('listCampaignBudgetChanges', { campaignId, query: filters }));
+  }
+
+  /**
+   * The campaign announcement: `{ announcement, editable }` (`announcement` is `null` without one).
+   * (`GET /campaigns/:campaignId/announcement`)
+   */
+  async getAnnouncement(campaignId) {
+    return unwrap(await this.call('getCampaignAnnouncement', { campaignId }));
+  }
+
+  /**
+   * Saves the announcement sent once when the campaign first goes live (only before that). Body: `channels`
+   * (1-3 of `IN_APP`, `EMAIL`, `SMS`), `audience` (`CAMPAIGN_ELIGIBLE` or `SEGMENT`), `segmentId` (required with
+   * `SEGMENT`), `title` (1-160, one line), `body` (1-4000; at most 320 with `SMS`), optional `sendAt` (ISO 8601 with
+   * a time zone; sent at the later of first go-live and `sendAt`). (`PUT /campaigns/:campaignId/announcement`)
+   */
+  async setAnnouncement(campaignId, request) {
+    return unwrap(await this.call('setCampaignAnnouncement', { campaignId }, request));
+  }
+
+  /** Removes the announcement (only before the campaign first goes live). (`DELETE /campaigns/:campaignId/announcement`) */
+  async removeAnnouncement(campaignId) {
+    return unwrap(await this.call('removeCampaignAnnouncement', { campaignId }));
+  }
+
+  /**
+   * How many consenting customers the announcement would reach now: `recipients`, `byChannel`, `scanned`,
+   * `capped`. Same body as `setAnnouncement`; saves nothing. (`POST /campaigns/:campaignId/announcement/preview`)
+   */
+  async previewAnnouncement(campaignId, request) {
+    return unwrap(await this.call('previewCampaignAnnouncement', { campaignId }, request));
   }
 }
 
@@ -1252,6 +1461,8 @@ module.exports = {
   WalletBulkPayouts,
   WalletRewards,
   WalletPromoCredits,
+  WalletSegments,
+  WalletLoyalty,
   WalletReferrals,
   WalletCoupons,
   WalletQuests,
