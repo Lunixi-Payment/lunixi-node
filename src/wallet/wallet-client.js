@@ -712,8 +712,8 @@ class WalletRewards {
   }
 
   /**
-   * What the end user can earn now (campaigns open to them). Filters: `programId`, `language` (`programId`
-   * required). (`GET /end-users/:endUserId/earn-opportunities`)
+   * What the end user can earn now (campaigns open to them). Filters: `programId`, `language`, `merchantId`
+   * (only campaigns at this business) (`programId` required). (`GET /end-users/:endUserId/earn-opportunities`)
    */
   async getEarnOpportunities(endUserId, filters = {}) {
     return unwrap(await this.call('getEarnOpportunities', { endUserId, query: filters }));

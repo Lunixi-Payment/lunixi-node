@@ -749,7 +749,7 @@ const WALLET_ROUTES = freeze({
   },
   getEarnOpportunities: {
     method: 'GET', path: '/api/v1/wallet/end-users/:endUserId/earn-opportunities', idempotencyKey: false,
-    query: ['programId', 'language'],
+    query: ['programId', 'language', 'merchantId'],
     requiredQuery: ['programId'],
   },
   // The end user's reward movements, newest first, cursor paged; `kinds` comma-separated.
@@ -927,12 +927,12 @@ const WALLET_ROUTES = freeze({
   },
   listCampaigns: {
     method: 'GET', path: '/api/v1/wallet/campaigns', idempotencyKey: false,
-    query: ['programId', 'kind'],
+    query: ['programId', 'kind', 'merchantId'],
   },
   createCampaign: {
     method: 'POST', path: '/api/v1/wallet/campaigns', idempotencyKey: false,
     required: ['programId', 'name', 'asset'],
-    optional: ['payerType', 'payerAccountRef', 'accrualTiming', 'accrualDelayDays', 'startsAt', 'endsAt', 'stackable', 'priority', 'exclusiveGroup', 'perOperationCapMinor', 'minTransactionAmountMinor', 'totalBudgetMinor', 'perUserCapMinor', 'displayMetadata', 'ruleSet', 'calculatorType', 'calculatorParams', 'kind', 'rewardForm', 'rewardTransferable', 'rewardExpiryDays', 'rewardConfig', 'rewardLimits', 'reviewTimeoutHours', 'reviewTimeoutAction', 'budgetAlertPercent', 'paidRewardOnReversal', 'rewardType', 'rewardOptions', 'variants'],
+    optional: ['payerType', 'payerAccountRef', 'accrualTiming', 'accrualDelayDays', 'startsAt', 'endsAt', 'stackable', 'priority', 'exclusiveGroup', 'perOperationCapMinor', 'minTransactionAmountMinor', 'totalBudgetMinor', 'perUserCapMinor', 'displayMetadata', 'ruleSet', 'calculatorType', 'calculatorParams', 'kind', 'rewardForm', 'rewardTransferable', 'rewardExpiryDays', 'rewardConfig', 'rewardLimits', 'reviewTimeoutHours', 'reviewTimeoutAction', 'budgetAlertPercent', 'paidRewardOnReversal', 'rewardType', 'rewardOptions', 'variants', 'ownerMerchantId'],
   },
   getCampaign: { method: 'GET', path: '/api/v1/wallet/campaigns/:campaignId', idempotencyKey: false },
   copyCampaign: {

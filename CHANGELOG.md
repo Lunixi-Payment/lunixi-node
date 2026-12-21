@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.17.0 — 2026-12-21
+
+- Wallet: a business's own campaign — the `createCampaign` route takes optional `ownerMerchantId` (a business end user of the program). The campaign is bound to that business for good: cashback / quest / coupon / event only; rules and quest steps may name only that business; cash rewards are paid only from the business's own account (`payerType: SPONSOR`); its coupon is accepted only on payments to that business (409 `WALLET_COUPON_WRONG_MERCHANT`). Campaign reads carry `ownerMerchantId`. No new routes.
+- Wallet: campaigns at a business — the `listCampaigns` and `getEarnOpportunities` routes take optional `merchantId` and then return only the campaigns valid at that business.
+- Wallet quests: an `OPERATION` step in `rewardConfig.steps` takes optional `merchants` (1–100 business end-user ids); only payments to these businesses count (e.g. a café stamp card: 10 drinks → 1 free).
+
 ## 2.16.0 — 2026-12-21
 
 - Wallet customer groups: `wallet.segments` (`list`, `listMembers`, `addMembers`, `removeMembers`) — list groups and members (cursor paged), add or remove up to 1000 customers per request on a manually managed group (required Idempotency-Key; row results `ADDED` / `ALREADY_MEMBER` / `NOT_FOUND`, `REMOVED` / `NOT_MEMBER`). Permissions `wallet:segment:read` / `wallet:segment:write`.

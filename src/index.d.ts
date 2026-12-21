@@ -4335,7 +4335,7 @@ export class WalletRewards {
   exportGrants(filters?: { from?: string; to?: string; campaignId?: string; limit?: number; cursor?: string }): Promise<JsonObject>;
   /** Every reward type in one stream (`GET /reward-ledger/export`); `types` comma-separated. */
   exportLedger(filters?: { from?: string; to?: string; campaignId?: string; endUserId?: string; types?: string; limit?: number; cursor?: string }): Promise<JsonObject>;
-  getEarnOpportunities(endUserId: string, filters: { programId: string; language?: string }): Promise<JsonObject>;
+  getEarnOpportunities(endUserId: string, filters: { programId: string; language?: string; merchantId?: string }): Promise<JsonObject>;
   /** The end user's reward movements, newest first (`GET /end-users/:endUserId/reward-history`); `kinds` comma-separated. */
   listHistory(endUserId: string, filters?: { language?: string; limit?: number; cursor?: string; kinds?: string }): Promise<WalletPage>;
 }
@@ -4440,8 +4440,8 @@ export class WalletLeaderboards {
 export class WalletCampaigns {
   listTemplates(): Promise<WalletPage>;
   createFromTemplate(request: { templateKey: string; programId: string; name: string; asset: string; rewardQuantity: string; eventTypeCode?: string; minAmountMinor?: string; rewardType?: string; rewardOptions?: JsonObject; payerType?: string; payerAccountRef?: string; totalBudgetMinor?: string; startsAt?: string; endsAt?: string; displayMetadata?: JsonObject; refereeRewardQuantity?: string; bonusQuantity?: string; tierEveryN?: number }): Promise<JsonObject>;
-  list(filters?: { programId?: string; kind?: string }): Promise<WalletPage>;
-  create(request: { programId: string; name: string; asset: string; payerType?: string; payerAccountRef?: string; accrualTiming?: string; accrualDelayDays?: number; startsAt?: string; endsAt?: string; stackable?: boolean; priority?: number; exclusiveGroup?: string; perOperationCapMinor?: string; minTransactionAmountMinor?: string; totalBudgetMinor?: string; perUserCapMinor?: string; displayMetadata?: JsonObject; ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; kind?: string; rewardForm?: string; rewardTransferable?: boolean; rewardExpiryDays?: number; rewardConfig?: JsonObject; rewardLimits?: JsonObject; reviewTimeoutHours?: number; reviewTimeoutAction?: string; budgetAlertPercent?: number; paidRewardOnReversal?: string; rewardType?: string; rewardOptions?: JsonObject; variants?: JsonObject[] }): Promise<JsonObject>;
+  list(filters?: { programId?: string; kind?: string; merchantId?: string }): Promise<WalletPage>;
+  create(request: { programId: string; name: string; asset: string; payerType?: string; payerAccountRef?: string; accrualTiming?: string; accrualDelayDays?: number; startsAt?: string; endsAt?: string; stackable?: boolean; priority?: number; exclusiveGroup?: string; perOperationCapMinor?: string; minTransactionAmountMinor?: string; totalBudgetMinor?: string; perUserCapMinor?: string; displayMetadata?: JsonObject; ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; kind?: string; rewardForm?: string; rewardTransferable?: boolean; rewardExpiryDays?: number; rewardConfig?: JsonObject; rewardLimits?: JsonObject; reviewTimeoutHours?: number; reviewTimeoutAction?: string; budgetAlertPercent?: number; paidRewardOnReversal?: string; rewardType?: string; rewardOptions?: JsonObject; variants?: JsonObject[]; ownerMerchantId?: string }): Promise<JsonObject>;
   get(campaignId: string): Promise<JsonObject>;
   copy(campaignId: string, request?: { name?: string; startsAt?: string; endsAt?: string }): Promise<JsonObject>;
   createVersion(campaignId: string, request?: { ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; rewardConfig?: JsonObject }): Promise<JsonObject>;
