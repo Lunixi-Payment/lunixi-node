@@ -450,12 +450,14 @@ const WALLET_ROUTES = freeze({
   // End users
   createEndUser: {
     method: 'POST', path: '/api/v1/wallet/end-users', idempotencyKey: true,
-    required: ['programId', 'accountType', 'phone'],
+    required: ['programId', 'accountType'],
+    // `phone` is required for PERSONAL; a BUSINESS end user may be opened without
+    // it, and then `externalCustomerId` is required (it cannot be found by phone).
     // `customerContact: { email }` pins the code address of the customer session
     // (requires `externalCustomerId` and `accountType: PERSONAL`). `referralCode`: the
     // code the customer signed up with (attaches the referral); `deviceRef`: your device
     // reference for referral abuse checks.
-    optional: ['externalCustomerId', 'kycRef', 'kycLevelCache', 'displayName', 'corporateAccountId', 'defaultCurrency', 'customerContact', 'referralCode', 'deviceRef'],
+    optional: ['phone', 'externalCustomerId', 'kycRef', 'kycLevelCache', 'displayName', 'corporateAccountId', 'defaultCurrency', 'customerContact', 'referralCode', 'deviceRef'],
   },
   listEndUsers: {
     method: 'GET', path: '/api/v1/wallet/end-users', idempotencyKey: false,
@@ -566,6 +568,21 @@ const WALLET_ROUTES = freeze({
     method: 'POST', path: '/api/v1/wallet/transfers/w2w/:operationId/complete', idempotencyKey: true,
     required: ['endUserId', 'operationId', 'integrityHash', 'nonce'], optional: ['otpCode', 'trustedActionToken'],
   },
+  // Sends the code of a W2W transfer started with the merchant API again (still
+  // waiting for the code). Channel and destination stay as on the first send;
+  // refused before the cooldown ends and after the most sends. No key: the
+  // previous code stops working.
+  resendW2WOtp: {
+    method: 'POST', path: '/api/v1/wallet/transfers/w2w/:operationId/otp/resend', idempotencyKey: false,
+    required: ['endUserId'], optional: ['otpDestination', 'locale'],
+  },
+  // Cancels a W2W transfer started with the merchant API that is not completed
+  // (INITIALIZED / CHALLENGED): it becomes FAILED (WALLET_TRANSFER_CANCELLED) and
+  // the reserved limit is released. No key: a repeat returns the same answer.
+  cancelW2W: {
+    method: 'POST', path: '/api/v1/wallet/transfers/w2w/:operationId/cancel', idempotencyKey: false,
+    required: ['endUserId'],
+  },
 
   // Transfers to an IBAN
   quoteW2Iban: {
@@ -603,7 +620,10 @@ const WALLET_ROUTES = freeze({
   // Operations
   listOperations: {
     method: 'GET', path: '/api/v1/wallet/operations', idempotencyKey: false,
-    query: ['endUserId', 'walletAccountId', 'status', 'operationType', 'destinationWalletAccountId', 'participantWalletAccountId', ...PAGE_QUERY],
+    // createdFrom (inclusive) / createdTo (exclusive): ISO 8601. orderRefPrefix:
+    // case-sensitive. idempotencyKey: the exact key of the request that opened
+    // the operation (an empty list: none yet; the request may still be running).
+    query: ['endUserId', 'walletAccountId', 'status', 'operationType', 'destinationWalletAccountId', 'participantWalletAccountId', 'createdFrom', 'createdTo', 'orderRefPrefix', 'idempotencyKey', ...PAGE_QUERY],
   },
   getOperation: { method: 'GET', path: '/api/v1/wallet/operations/:operationId', idempotencyKey: false },
   getOperationReceipt: { method: 'GET', path: '/api/v1/wallet/operations/:operationId/receipt', idempotencyKey: false },
@@ -633,6 +653,14 @@ const WALLET_ROUTES = freeze({
     method: 'POST', path: '/api/v1/wallet/payments/buy', idempotencyKey: true,
     required: ['amount', 'currency', 'paymentPurpose', 'basketItems'],
     optional: ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse'],
+  },
+  // Platform payment (key permission wallet:payment:platform): the business that
+  // receives the payment is named by its own customer id; no cashierRef and no
+  // businessAccountId (400). Approve and refund use the payments/buy routes.
+  requestPlatformPayment: {
+    method: 'POST', path: '/api/v1/wallet/payments/platform/buy', idempotencyKey: true,
+    required: ['amount', 'currency', 'paymentPurpose', 'basketItems', 'businessExternalCustomerId'],
+    optional: ['buyerWalletNo', 'buyerPhone', 'buyerExternalCustomerId', 'orderRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse'],
   },
   // Coupon / points preview at payment: reserves nothing; fees and tax are not part of it.
   quotePaymentDiscount: {

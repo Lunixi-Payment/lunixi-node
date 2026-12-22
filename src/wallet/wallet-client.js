@@ -135,7 +135,12 @@ class WalletPrograms {
 class WalletEndUsers {
   constructor(call) { this.call = call; }
 
-  /** Creates an end user and their default wallet. */
+  /**
+   * Creates an end user and their default wallet. `phone` is required for
+   * PERSONAL; a BUSINESS end user may be opened without it, then
+   * `externalCustomerId` is required, `phoneMasked` is `null` and the wallet
+   * cannot be found by phone.
+   */
   async create(request, idempotencyKey) {
     return unwrap(await this.call('createEndUser', {}, request, idempotencyKey));
   }
@@ -311,6 +316,34 @@ class WalletTransfers {
     return unwrap(await this.call('completeW2W', { operationId }, withOperationId(operationId, request), idempotencyKey));
   }
 
+  /**
+   * Cancels a W2W transfer (`POST /transfers/w2w/:id/cancel`, no
+   * Idempotency-Key). Only for a transfer started with the merchant API that is
+   * not completed (`INITIALIZED`, `CHALLENGED`); a completed or held one is
+   * refused (`WALLET_OPERATION_STATE_INVALID`). Body: `endUserId`. The
+   * transfer becomes `FAILED` (`failureCode: WALLET_TRANSFER_CANCELLED`), the
+   * reserved limit is released and `wallet.transfer.failed` is sent; no money
+   * moves. A repeat returns the same answer: `operationId`, `status`,
+   * `failureCode`.
+   */
+  async cancelW2W(operationId, request) {
+    return unwrap(await this.call('cancelW2W', { operationId }, request));
+  }
+
+  /**
+   * Sends the code of a W2W transfer again (`POST /transfers/w2w/:id/otp/resend`,
+   * no Idempotency-Key). Only for a transfer started with the merchant API that
+   * is still waiting for the code. Body: `endUserId`; optional `otpDestination`
+   * (must be the first send's destination) and `locale`. The channel and the
+   * destination stay as on the first send; refused before `resendAvailableAt`
+   * and after the most sends. The previous code stops working. Answer:
+   * `operationId`, `otpChannel`, `destinationMasked`, `expiresAt`,
+   * `resendAvailableAt`.
+   */
+  async resendW2WOtp(operationId, request) {
+    return unwrap(await this.call('resendW2WOtp', { operationId }, request));
+  }
+
   async quoteW2Iban(request) {
     return unwrap(await this.call('quoteW2Iban', {}, request));
   }
@@ -349,7 +382,14 @@ class WalletWithdrawals {
 class WalletOperations {
   constructor(call) { this.call = call; }
 
-  /** List rows carry the basket summary only: `orderDescription`, `basketItemCount`. */
+  /**
+   * List rows carry the basket summary only: `orderDescription`, `basketItemCount`.
+   * Filters also include `createdFrom` (inclusive) / `createdTo` (exclusive),
+   * ISO 8601; `orderRefPrefix` (case-sensitive, at most 128); `idempotencyKey`
+   * (the exact key of the request that opened the operation: find a request
+   * whose answer was lost; an empty list means none yet, the request may still
+   * be running).
+   */
   async list(filters = {}) {
     return toPage(await this.call('listOperations', { query: filters }));
   }
@@ -456,6 +496,20 @@ class WalletPayments {
    */
   async request(request, idempotencyKey) {
     return unwrap(await this.call('requestPayment', {}, request, idempotencyKey));
+  }
+
+  /**
+   * Platform payment (`POST /payments/platform/buy`, key permission
+   * `wallet:payment:platform`): asks the buyer to pay any business wallet of
+   * the program, named by the business's own customer id
+   * (`businessExternalCustomerId`, required; a business wallet in the buyer's
+   * program). The buyer is `buyerExternalCustomerId`, `buyerWalletNo` or
+   * `buyerPhone`. Same body as `request()` without `cashierRef` (400); same
+   * answer. Approve with `approve()` (`wallet:operation:intervene`); with this
+   * permission `refund()` works only on payments started here.
+   */
+  async platformBuy(request, idempotencyKey) {
+    return unwrap(await this.call('requestPlatformPayment', {}, request, idempotencyKey));
   }
 
   /**
@@ -1384,6 +1438,7 @@ function checkBody(routeName, route, body) {
     plain[listField] = checkRows(`${routeName}.${listField}`, nested, plain[listField]);
   }
   if (plain.customerContact !== undefined) plain.customerContact = checkCustomerContact(routeName, plain);
+  if (routeName === 'createEndUser') checkEndUserPhone(routeName, plain);
   if (allowed.has('basketItems')) plain = checkWalletBasket(routeName, plain);
   return plain;
 }
@@ -1415,6 +1470,23 @@ function checkCustomerContact(routeName, plain) {
     throw new ConfigurationError(`${routeName} takes customerContact only with accountType PERSONAL.`);
   }
   return { email };
+}
+
+/**
+ * `phone` is required for a PERSONAL end user. A BUSINESS end user may be
+ * opened without it (e.g. the owner already has a personal wallet with that
+ * phone); then `externalCustomerId` is required and the wallet cannot be found
+ * by phone.
+ */
+function checkEndUserPhone(routeName, plain) {
+  const hasText = (value) => typeof value === 'string' && value.trim() !== '';
+  if (hasText(plain.phone)) return;
+  if (plain.accountType !== WalletAccountType.BUSINESS) {
+    throw new ConfigurationError(`${routeName} requires phone for accountType ${plain.accountType}.`);
+  }
+  if (!hasText(plain.externalCustomerId)) {
+    throw new ConfigurationError(`${routeName} requires externalCustomerId for a BUSINESS end user without phone.`);
+  }
 }
 
 function checkRows(label, spec, rows) {

@@ -169,6 +169,8 @@ const INVOCATIONS = {
   'transfers.quoteW2W': (w) => w.transfers.quoteW2W(W2W),
   'transfers.initiateW2W': (w) => w.transfers.initiateW2W({ ...W2W, otpChannel: 'SMS' }, 'w2w-init-1'),
   'transfers.completeW2W': (w) => w.transfers.completeW2W(ID.operation, COMPLETE, 'w2w-complete-1'),
+  'transfers.resendW2WOtp': (w) => w.transfers.resendW2WOtp(ID.operation, { endUserId: ID.endUser, locale: 'tr' }),
+  'transfers.cancelW2W': (w) => w.transfers.cancelW2W(ID.operation, { endUserId: ID.endUser }),
   'transfers.quoteW2Iban': (w) => w.transfers.quoteW2Iban(IBAN),
   'transfers.initiateW2Iban': (w) => w.transfers.initiateW2Iban(IBAN, 'w2iban-init-1'),
   'transfers.completeW2Iban': (w) => w.transfers.completeW2Iban(ID.operation, COMPLETE, 'w2iban-complete-1'),
@@ -189,6 +191,7 @@ const INVOCATIONS = {
   'topups.getLoanOffers': (w) => w.topups.getLoanOffers(ID.operation, { verificationId: 'ver-1', code: '123456' }),
   'topups.startLoan': (w) => w.topups.startLoan(ID.operation, { offerId: 'offer-1' }, 'startLoanTopupOffer-1'),
   'payments.request': (w) => w.payments.request({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', orderRef: 'ord-1', basketItems: BASKET, orderDescription: '2 items' }, 'pay-req-1'),
+  'payments.platformBuy': (w) => w.payments.platformBuy({ businessExternalCustomerId: 'business-4821', buyerExternalCustomerId: 'user-1093', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', orderRef: 'ord-1', basketItems: BASKET, orderDescription: '2 items' }, 'pay-platform-1'),
   'payments.quote': (w) => w.payments.quote({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', couponCode: 'YAZ2027', pointsToUse: '500' }),
   'payments.approve': (w) => w.payments.approve(ID.operation, { buyerEndUserId: ID.endUser, integrityHash: HEX, nonce: NONCE }, 'pay-approve-1'),
   'payments.collect': (w) => w.payments.collect({ code: 'CPM123456', amount: '4990', currency: 'TRY', basketItems: BASKET }, 'pay-collect-1'),
@@ -328,7 +331,7 @@ test('every wallet call is signed the way SignatureGuard verifies it', async () 
   }
 });
 
-test('the methods reach all 148 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
+test('the methods reach all 151 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
   const { client, calls } = makeClient(walletResponder);
   for (const invoke of Object.values(INVOCATIONS)) await invoke(client.wallet);
   const hit = new Set();
@@ -339,7 +342,7 @@ test('the methods reach all 148 wallet routes, each with the gateway\'s Idempote
     const hasKey = Boolean(call.headers['Idempotency-Key']);
     assert.equal(hasKey, WALLET_ROUTES[name].idempotencyKey, `${name}: Idempotency-Key ${hasKey ? 'sent' : 'missing'}`);
   }
-  assert.equal(Object.keys(WALLET_ROUTES).length, 148);
+  assert.equal(Object.keys(WALLET_ROUTES).length, 151);
   assert.deepEqual([...hit].sort(), Object.keys(WALLET_ROUTES).sort());
 });
 
@@ -372,6 +375,8 @@ test('local validation fails before anything is sent', async () => {
     [() => w.bulkPayouts.create({ programId: ID.program, sourceWalletAccountId: ID.account, currency: 'TRY', items: [] }, 'k'), /non-empty array/],
     [() => w.bulkPayouts.create({ programId: ID.program, sourceWalletAccountId: ID.account, currency: 'TRY', items: [{ targetType: 'IBAN', targetRef: 'TR..', amount: 1.5 }] }, 'k'), /minor units/],
     [() => w.corporate.importEmployees(ID.corporate, [{ displayName: 'no phone' }], 'k'), /requires phone/],
+    [() => w.endUsers.create({ programId: ID.program, accountType: 'PERSONAL', externalCustomerId: 'cust-1' }, 'k'), /requires phone for accountType PERSONAL/],
+    [() => w.endUsers.create({ programId: ID.program, accountType: 'BUSINESS' }, 'k'), /requires externalCustomerId for a BUSINESS end user without phone/],
     [() => w.qr.image(ID.qr, { format: 'jpg' }), /format/],
     [() => w.transfers.completeW2W(ID.operation, { ...COMPLETE, operationId: ID.endUser }, 'k'), /must match/],
   ];
@@ -585,6 +590,23 @@ test('close / reopen need the Idempotency-Key; coupon payment settings keep usab
   await assert.rejects(() => w.campaigns.updateCouponPaymentSettings(ID.reward, { minPaymentAmountMinor: '100' }), /requires usableAtPayment/);
   await assert.rejects(() => w.rewards.listHistory(ID.endUser, { types: 'CASHBACK' }), /does not accept the filter/);
   assert.equal(calls.length, sent);
+});
+
+test('business end user without phone, W2W cancel and operation lookup filters', async () => {
+  const { client, calls } = makeClient();
+  const w = client.wallet;
+  await w.endUsers.create({ programId: ID.program, accountType: 'BUSINESS', externalCustomerId: 'biz-1' }, 'eu-biz-1');
+  await w.transfers.cancelW2W(ID.operation, { endUserId: ID.endUser });
+  await w.operations.list({ createdFrom: '2026-12-22T00:00:00Z', createdTo: '2026-12-23T00:00:00Z', orderRefPrefix: 'TABLE-12-', idempotencyKey: 'ord-1' });
+  assert.deepEqual(JSON.parse(calls[0].body), { programId: ID.program, accountType: 'BUSINESS', externalCustomerId: 'biz-1' });
+  assert.match(calls[1].url, /\/transfers\/w2w\/[^/]+\/cancel$/);
+  assert.equal(calls[1].headers['Idempotency-Key'], undefined);
+  assert.deepEqual(JSON.parse(calls[1].body), { endUserId: ID.endUser });
+  const query = new URL(calls[2].url, 'http://x').searchParams;
+  assert.equal(query.get('createdFrom'), '2026-12-22T00:00:00Z');
+  assert.equal(query.get('createdTo'), '2026-12-23T00:00:00Z');
+  assert.equal(query.get('orderRefPrefix'), 'TABLE-12-');
+  assert.equal(query.get('idempotencyKey'), 'ord-1');
 });
 
 test('basket: local checks fail before anything is sent', async () => {

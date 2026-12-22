@@ -3649,11 +3649,29 @@ export interface WalletBulkPayoutFeePreview {
   requiredAmountMinor: string;
   shortfallMinor: string;
 }
-/** `data` of the `wallet.topup.completed` webhook: fee and tax of a bank transfer top-up. */
+/**
+ * Party fields of the money webhooks (`wallet.topup.*`, `wallet.transfer.*`,
+ * `wallet.payment.*`, `wallet.refund.*`, under the delivery's `data`): the end
+ * user of the operation and, for a movement between two wallets, its source
+ * and destination, each with your own customer id when it has one.
+ */
+export interface WalletMoneyWebhookPartyFields {
+  endUserId?: string | null;
+  externalCustomerId?: string | null;
+  sourceEndUserId?: string | null;
+  sourceExternalCustomerId?: string | null;
+  destinationEndUserId?: string | null;
+  destinationExternalCustomerId?: string | null;
+}
+/**
+ * `data` of the `wallet.topup.completed` webhook: the amounts of the top-up in
+ * minor units (card, payment method, agent and bank transfer top-ups). Show
+ * `netAmount` to the customer as the amount credited to the wallet.
+ */
 export interface WalletTopupCompletedFeeFields {
   feeTotal?: string;
   taxTotal?: string;
-  /** Credited to the wallet: amount − fee − tax. */
+  /** Credited to the wallet: `amount` − `feeTotal` − `taxTotal`; equal to `amount` for an agent top-up (the agent pays the fee). */
   netAmount?: string;
 }
 /** Fee fields of a customer portal quote (no rule key, no internal cost). */
@@ -3709,7 +3727,8 @@ export interface WalletPageFilters {
 export interface WalletCreateEndUserRequest {
   programId: string;
   accountType: WalletAccountTypeValue;
-  phone: string;
+  /** Required for PERSONAL. Optional for BUSINESS: without it `externalCustomerId` is required, `phoneMasked` is `null` and the wallet cannot be found by phone. */
+  phone?: string;
   externalCustomerId?: string;
   kycRef?: string;
   kycLevelCache?: string;
@@ -3850,6 +3869,35 @@ export interface WalletCompleteRequest {
   trustedActionToken?: string;
   operationId?: string;
 }
+/** `transfers.resendW2WOtp()`: the end user the transfer belongs to (404 otherwise). */
+export interface WalletW2WResendOtpRequest {
+  endUserId: string;
+  /** Must be the first send's destination (at most 255); the destination cannot change. */
+  otpDestination?: string;
+  /** At most 16 characters. */
+  locale?: string;
+}
+/** `data` of `transfers.resendW2WOtp()`. */
+export interface WalletW2WResendOtpResult extends JsonObject {
+  operationId: string;
+  otpChannel: string;
+  destinationMasked: string;
+  expiresAt: string;
+  /** Before this time a new send is refused. */
+  resendAvailableAt: string;
+}
+/** `transfers.cancelW2W()`: the sending end user (404 when the transfer is not theirs). */
+export interface WalletW2WCancelRequest {
+  endUserId: string;
+}
+/** `data` of `transfers.cancelW2W()`. */
+export interface WalletW2WCancelResult extends JsonObject {
+  operationId: string;
+  /** `FAILED` after the cancel. */
+  status: 'FAILED' | (string & {});
+  /** `WALLET_TRANSFER_CANCELLED`. */
+  failureCode: 'WALLET_TRANSFER_CANCELLED' | (string & {}) | null;
+}
 export interface WalletOperationFilters extends WalletPageFilters {
   endUserId?: string;
   walletAccountId?: string;
@@ -3858,6 +3906,14 @@ export interface WalletOperationFilters extends WalletPageFilters {
   destinationWalletAccountId?: string;
   /** Operations whose source OR destination account is this account, newest first, one cursor. Not with `endUserId`, `walletAccountId` or `destinationWalletAccountId`. */
   participantWalletAccountId?: string;
+  /** Created at or after this moment (inclusive), ISO 8601. */
+  createdFrom?: string;
+  /** Created before this moment (exclusive), ISO 8601. */
+  createdTo?: string;
+  /** `orderRef` starts with this text (case-sensitive, at most 128). */
+  orderRefPrefix?: string;
+  /** The exact Idempotency-Key of the request that opened the operation (at most 128). An empty list: none yet; the request may still be running. */
+  idempotencyKey?: string;
 }
 export interface WalletCardTopupRequest {
   creditWalletAccountId: string;
@@ -4115,6 +4171,17 @@ export interface WalletPaymentRequest {
   /** Loyalty points used at payment (positive integer string). */
   pointsToUse?: string;
 }
+/**
+ * `payments.platformBuy()` (key permission `wallet:payment:platform`): the
+ * `payments.request()` body without `cashierRef`, plus the business that
+ * receives the payment by your own customer id.
+ */
+export interface WalletPlatformPaymentRequest extends Omit<WalletPaymentRequest, 'cashierRef'> {
+  /** Your own customer id of the receiving business (1-128); a business wallet in the buyer's program. */
+  businessExternalCustomerId: string;
+  /** Your own customer id of the paying customer (at most 128); or `buyerWalletNo` / `buyerPhone`. */
+  buyerExternalCustomerId?: string;
+}
 export interface WalletPaymentApproveRequest {
   buyerEndUserId: string;
   integrityHash: string;
@@ -4263,6 +4330,10 @@ export class WalletTransfers {
   quoteW2W(request: WalletW2WQuoteRequest): Promise<WalletTransferQuote>;
   initiateW2W(request: WalletW2WInitiateRequest, idempotencyKey: string): Promise<JsonObject>;
   completeW2W(operationId: string, request: WalletCompleteRequest, idempotencyKey: string): Promise<JsonObject>;
+  /** Sends the code of a merchant-API W2W transfer waiting for it again (no Idempotency-Key). */
+  resendW2WOtp(operationId: string, request: WalletW2WResendOtpRequest): Promise<WalletW2WResendOtpResult>;
+  /** Cancels a merchant-API W2W transfer that is not completed (no Idempotency-Key; a repeat returns the same answer). */
+  cancelW2W(operationId: string, request: WalletW2WCancelRequest): Promise<WalletW2WCancelResult>;
   quoteW2Iban(request: WalletIbanQuoteRequest): Promise<WalletTransferQuote>;
   initiateW2Iban(request: WalletIbanInitiateRequest, idempotencyKey: string): Promise<JsonObject>;
   completeW2Iban(operationId: string, request: WalletCompleteRequest, idempotencyKey: string): Promise<JsonObject>;
@@ -4291,6 +4362,8 @@ export class WalletTopups {
 }
 export class WalletPayments {
   request(request: WalletPaymentRequest, idempotencyKey: string): Promise<JsonObject & WalletPaymentDiscountFields>;
+  /** Platform payment to a business named by `businessExternalCustomerId` (`wallet:payment:platform`). */
+  platformBuy(request: WalletPlatformPaymentRequest, idempotencyKey: string): Promise<JsonObject & WalletPaymentDiscountFields>;
   /** Coupon / points preview; reserves nothing, fees and tax not included. */
   quote(request: WalletPaymentDiscountQuoteRequest): Promise<WalletPaymentDiscountQuote>;
   approve(operationId: string, request: WalletPaymentApproveRequest, idempotencyKey: string): Promise<JsonObject>;
