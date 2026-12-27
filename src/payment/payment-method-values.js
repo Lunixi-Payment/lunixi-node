@@ -6,7 +6,7 @@
  *   POST /api/v1/payments/direct/payment                          (start a payment with any method)
  *   POST /api/v1/payments/{paymentId}/actions/{actionId}/confirm  (OTP, consent, requested fields)
  *   POST /api/v1/payments/{paymentId}/actions/{actionId}/resend   (new one-time code)
- *   GET  /api/v1/payments/methods[?paymentMethod=]                (methods open for the merchant)
+ *   GET  /api/v1/payments/methods[?paymentMethod=&amount=&currency=]                (methods open for the merchant)
  *
  * The gateway validates bodies with `forbidNonWhitelisted`: a key outside its DTO
  * is a 400. The field lists below are the DTO's, so the SDK and the Postman
@@ -14,6 +14,7 @@
  */
 
 const { ConfigurationError } = require('../errors');
+const { minor } = require('../money');
 
 /** Public payment method codes (`paymentMethod`). `QR` is accepted as an alias of `QR_CODE`. */
 const PaymentMethod = Object.freeze({
@@ -123,6 +124,7 @@ const DIRECT_METHOD_PAYMENT_FIELDS_WITHOUT_BLOCKS = [
   'installmentQuoteToken',
   'force3D',
   'cardRewardSelection',
+  'methodFeeQuoteToken',
   'routing',
   'metadata',
 ];
@@ -176,12 +178,15 @@ const METHOD_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,31}$/;
 const RESERVED_FIELD_KEYS = Object.freeze(['__proto__', 'constructor', 'prototype']);
 
 /** Options of `payments.listPaymentMethods()`. */
-const LIST_PAYMENT_METHODS_OPTIONS = Object.freeze(['paymentMethod']);
+const LIST_PAYMENT_METHODS_OPTIONS = Object.freeze(['paymentMethod', 'amount', 'currency']);
+/** Longest `methodFeeQuoteToken` the gateway accepts. */
+const METHOD_FEE_QUOTE_TOKEN_MAX_LENGTH = 2048;
 
 /**
  * Query of `GET /payments/methods`. `paymentMethod` narrows the list to one
  * method (`{ methods: [] }` when it is not open for the account); without it
- * every open method is listed.
+ * every open method is listed. `amount` and `currency` (together) add `pricing`
+ * to each method whose fee is passed on to the buyer.
  */
 function listPaymentMethodsQuery(options) {
   if (options === undefined || options === null) return undefined;
@@ -193,8 +198,28 @@ function listPaymentMethodsQuery(options) {
       throw new ConfigurationError(`listPaymentMethods does not take ${JSON.stringify(key)}; options: ${LIST_PAYMENT_METHODS_OPTIONS.join(', ')}.`);
     }
   }
-  if (options.paymentMethod === undefined || options.paymentMethod === null) return undefined;
-  return { paymentMethod: normalizePaymentMethod(options.paymentMethod) };
+  const given = (key) => options[key] !== undefined && options[key] !== null;
+  const query = {};
+  if (given('paymentMethod')) query.paymentMethod = normalizePaymentMethod(options.paymentMethod);
+  if (given('amount') !== given('currency')) {
+    throw new ConfigurationError('listPaymentMethods takes amount and currency together.');
+  }
+  if (given('amount')) {
+    query.amount = minor(options.amount, 'amount');
+    if (typeof options.currency !== 'string' || !/^[A-Z]{3}$/.test(options.currency)) {
+      throw new ConfigurationError(`currency must be an ISO 4217 code such as TRY; got ${JSON.stringify(options.currency)}.`);
+    }
+    query.currency = options.currency;
+  }
+  return Object.keys(query).length > 0 ? query : undefined;
+}
+
+/** `pricing.quoteToken` of the method the buyer chose; never sent with a card. */
+function requireMethodFeeQuoteToken(value, path = 'methodFeeQuoteToken') {
+  if (typeof value !== 'string' || value.trim() === '' || value.length > METHOD_FEE_QUOTE_TOKEN_MAX_LENGTH) {
+    throw new ConfigurationError(`${path} must be a non-empty string of at most ${METHOD_FEE_QUOTE_TOKEN_MAX_LENGTH} characters.`);
+  }
+  return value;
 }
 
 /** Canonical method code; `QR` becomes `QR_CODE`. */
@@ -333,6 +358,7 @@ module.exports = {
   PAYMENT_ACTION_CONFIRM_FIELDS,
   normalizePaymentMethod,
   listPaymentMethodsQuery,
+  requireMethodFeeQuoteToken,
   blockNameOf,
   requireProviderCode,
   requireMethodFields,

@@ -29,6 +29,7 @@ const {
   blockNameOf,
   requireProviderCode,
   requireMethodFields,
+  requireMethodFeeQuoteToken,
   isPlainObject,
 } = require('./payment-method-values');
 const { requireNoteCount } = require('./promissory-note-values');
@@ -324,6 +325,7 @@ const SPLIT_PAYMENT_LEG_FIELDS = Object.freeze([
   'force3D',
   'installment',
   'installmentQuoteToken',
+  'methodFeeQuoteToken',
   'routing',
   ...SPLIT_LEG_BLOCK_FIELDS,
 ]);
@@ -406,6 +408,7 @@ function requireSplitPaymentId(value) {
 
 function assertCardLeg(leg, path) {
   assertRewardSelection(leg);
+  if (given(leg.methodFeeQuoteToken)) throw new ConfigurationError(`${path}: methodFeeQuoteToken cannot be sent with a card leg.`);
   if (given(leg.card)) {
     if (given(leg.cardToken) || !isPlainObject(leg.card) || !leg.card.cardNumber || !leg.card.expireMonth || !leg.card.expireYear || !leg.card.cvcNumber)
       throw new ConfigurationError(`${path} requires either a new card or a stored card token.`);
@@ -439,6 +442,7 @@ function assertMethodLeg(leg, path) {
   }
   const cardField = SPLIT_CARD_LEG_ONLY_FIELDS.find((field) => given(leg[field]));
   if (cardField) throw new ConfigurationError(`${path}: ${cardField} can only be sent with a card leg.`);
+  if (given(leg.methodFeeQuoteToken)) requireMethodFeeQuoteToken(leg.methodFeeQuoteToken, `${path}.methodFeeQuoteToken`);
   if (given(leg.installment) && leg.installment !== 1) {
     throw new ConfigurationError(`${path}: installment can only be sent with a card leg.`);
   }

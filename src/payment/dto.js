@@ -24,6 +24,7 @@ const {
   blockNameOf,
   requireProviderCode,
   requireMethodFields,
+  requireMethodFeeQuoteToken,
   assertShoppingLoanBasket,
 } = require('./payment-method-values');
 const {
@@ -298,6 +299,15 @@ class DirectMethodPaymentRequest {
     return this;
   }
 
+  /**
+   * Any method other than card. The method's `pricing.quoteToken` from
+   * `payments.listPaymentMethods({ amount, currency })`; required when the method
+   * has `pricing`. `amount` stays the sale amount and the buyer pays
+   * `pricing.chargeAmount`. A missing, expired or outdated quote is a 409
+   * `payment.method_fee.*` with the current price in `details.pricing`.
+   */
+  withMethodFeeQuoteToken(value) { this.payload.methodFeeQuoteToken = requireMethodFeeQuoteToken(value); return this; }
+
   /** Card only. `true` charges with 3D Secure: the response carries a `REDIRECT` action. */
   withForce3D(value) {
     if (typeof value !== 'boolean') throw new ConfigurationError(`force3D must be a boolean; got ${JSON.stringify(value)}.`);
@@ -347,6 +357,8 @@ class DirectMethodPaymentRequest {
     if (this.paymentMethod !== PaymentMethod.CARD) {
       const cardField = CARD_ONLY_FIELDS.find((field) => this.payload[field] !== undefined);
       if (cardField) throw new ConfigurationError(`${cardField} can only be sent with a card payment (withCard).`);
+    } else if (this.payload.methodFeeQuoteToken !== undefined) {
+      throw new ConfigurationError('methodFeeQuoteToken cannot be sent with a card payment.');
     }
     const block = { ...this.block };
     if (this.paymentMethod === PaymentMethod.PROMISSORY_NOTE) {

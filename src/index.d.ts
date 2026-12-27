@@ -695,6 +695,8 @@ export class DirectMethodPaymentRequest {
   withInstallment(value: number, quoteToken?: string | null): this;
   /** Card only. Attach a query selection and the approved reward amount; new-card 2D sale only. */
   withCardRewardSelection(selectionId: string, amountMinor: string): this;
+  /** Not for card. `pricing.quoteToken` of the method, listed with this amount; required when the method has `pricing`. */
+  withMethodFeeQuoteToken(quoteToken: string): this;
   /** Card only. `true`: 3D Secure; the response carries a `REDIRECT` action. */
   withForce3D(value: boolean): this;
   /** Attach a query selection and the approved reward amount; new-card 2D sale only. */
@@ -811,7 +813,25 @@ export interface PaymentMethodBank {
   providerCode: string;
 }
 
+/** Price of a method whose fee is passed on to the buyer; amounts in minor units. */
+export interface PaymentMethodPricing {
+  mode: 'ON_TOP';
+  baseAmount: string;
+  feeAmount: string;
+  taxAmount: string;
+  /** Show this total to the buyer before the payment starts. */
+  chargeAmount: string;
+  currency: string;
+  quoteId: string;
+  /** Send it with `withMethodFeeQuoteToken()`. */
+  quoteToken: string;
+  /** The quote is valid for 15 minutes. */
+  expiresAt: string;
+}
+
 export interface PaymentMethodInfo {
+  /** Only when listed with `amount` and `currency` and the method has a buyer fee. */
+  pricing?: PaymentMethodPricing;
   paymentMethod: PaymentMethodCode;
   category: string;
   /** Name of the method block in the request body (`mobileBilling`, `wallet`, `openBanking`, `card` …). */
@@ -991,6 +1011,24 @@ export type PaymentMethodListResponse = GatewayResponse<{ methods: PaymentMethod
 export interface ListPaymentMethodsOptions {
   /** Lists this method only (`QR` is sent as `QR_CODE`); `{ methods: [] }` when it is not open. */
   paymentMethod?: PaymentMethodCode | 'QR';
+  /** Sale amount in minor units, sent together with `currency`; adds `pricing` to methods with a buyer fee. */
+  amount?: string;
+  /** ISO 4217 code, sent together with `amount`. */
+  currency?: string;
+}
+
+/** `details` of 409 `payment.method_fee.quote_required`, `quote_expired` and `quote_mismatch`. */
+export interface MethodFeeQuoteDetails {
+  paymentMethod: PaymentMethodCode;
+  /** The current price; null when the method no longer has a buyer fee (start again without a quote token). */
+  pricing: PaymentMethodPricing | null;
+}
+
+/** The fee shares of a paid amount (payment detail, list and webhooks); only when the buyer paid more than the sale amount. */
+export interface PaymentAmountBreakdown {
+  baseAmount: string;
+  methodFeeAmount: string;
+  installmentFeeAmount: string;
 }
 
 /** `details` of 422 `payment.provider.none_eligible`. */
@@ -1595,6 +1633,8 @@ export interface SplitCardLegOptions {
 }
 
 export interface SplitMethodLegOptions {
+  /** `pricing.quoteToken` of the method listed with this leg's amount; required when the method has `pricing`. */
+  methodFeeQuoteToken?: string;
   /** Pins this leg to one of the provider's connections; a `providerCode` in it must equal the leg's. */
   routing?: RoutingPin;
 }
@@ -1921,7 +1961,7 @@ export class PaymentClient {
   confirmPaymentAction(paymentId: string, actionId: string, input: PaymentActionConfirmInput): Promise<MethodPaymentResponse>;
   /** `POST /payments/{paymentId}/actions/{actionId}/resend`. Confirm with the new `data.action.id`. */
   resendPaymentAction(paymentId: string, actionId: string): Promise<MethodPaymentResponse>;
-  /** `GET /payments/methods`; `{ paymentMethod }` adds `?paymentMethod=` (400 `payment.method.unknown` for an unknown code). */
+  /** `GET /payments/methods`; `{ paymentMethod }` adds `?paymentMethod=` (400 `payment.method.unknown` for an unknown code); `{ amount, currency }` adds `pricing`. */
   listPaymentMethods(options?: ListPaymentMethodsOptions): Promise<PaymentMethodListResponse>;
   /** `GET /payments/methods`. */
   listPaymentMethods(): Promise<PaymentMethodListResponse>;

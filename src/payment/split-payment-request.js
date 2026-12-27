@@ -7,6 +7,7 @@ const {
   blockNameOf,
   requireProviderCode,
   requireMethodFields,
+  requireMethodFeeQuoteToken,
 } = require('./payment-method-values');
 const { assertSplitPaymentPayload, SPLIT_LEG_BLOCK_FIELDS } = require('./split-payment-values');
 const { requireNoteCount } = require('./promissory-note-values');
@@ -97,12 +98,14 @@ class SplitPaymentRequest {
    * Faturana Yansıt `{ gsmNumber }`), as in `DirectMethodPaymentRequest.withMethodFields()`.
    * `options.routing` pins the leg to one of the provider's connections
    * (`{ credentialId, mode? }`; a `providerCode` in it must equal `providerCode`).
+   * `options.methodFeeQuoteToken` is the method's `pricing.quoteToken` listed
+   * with this leg's amount; required when the method has `pricing`.
    */
   addMethodLeg(paymentMethod, providerCode, amount, fields = {}, options = {}) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new ConfigurationError('addMethodLeg options must be an object: { routing }.');
+      throw new ConfigurationError('addMethodLeg options must be an object: { methodFeeQuoteToken, routing }.');
     }
-    const unknownOption = Object.keys(options).filter((key) => key !== 'routing');
+    const unknownOption = Object.keys(options).filter((key) => !['methodFeeQuoteToken', 'routing'].includes(key));
     if (unknownOption.length > 0) throw new ConfigurationError(`Unknown method leg option(s): ${unknownOption.join(', ')}.`);
     const code = normalizePaymentMethod(paymentMethod);
     if (code === PaymentMethod.CARD) throw new ConfigurationError('Use addCardLeg(cardToken, amount) for a card leg.');
@@ -118,6 +121,9 @@ class SplitPaymentRequest {
       block.noteCount = requireNoteCount(block.noteCount, `${blockName}.noteCount`);
     }
     const leg = { paymentMethod: code, amount, [blockName]: block };
+    if (options.methodFeeQuoteToken !== undefined && options.methodFeeQuoteToken !== null) {
+      leg.methodFeeQuoteToken = requireMethodFeeQuoteToken(options.methodFeeQuoteToken, `legs[${this.legs.length}].methodFeeQuoteToken`);
+    }
     if (options.routing !== undefined && options.routing !== null) leg.routing = requireRoutingPin(options.routing, `legs[${this.legs.length}].routing`);
     this.legs.push(leg);
     return this;

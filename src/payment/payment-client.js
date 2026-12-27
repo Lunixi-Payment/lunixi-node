@@ -12,6 +12,7 @@ const {
 const {
   DIRECT_METHOD_PAYMENT_FIELDS,
   CARD_ONLY_FIELDS,
+  requireMethodFeeQuoteToken,
   PAYMENT_ACTION_CONFIRM_FIELDS,
   METHOD_BLOCK_FIELDS,
   PaymentMethod,
@@ -251,6 +252,11 @@ class PaymentClient {
    * `{ paymentMethod }` lists that method only (`QR` is sent as `QR_CODE`); a
    * method that is not open for the account gives `{ methods: [] }`. An unknown
    * code is a 400 `payment.method.unknown`.
+   *
+   * `{ amount, currency }` (the sale amount) adds `pricing` to a method whose
+   * fee you pass on to the buyer: show `pricing.chargeAmount` and send
+   * `pricing.quoteToken` with `withMethodFeeQuoteToken()`. A method without
+   * `pricing` costs the buyer the sale amount.
    */
   async listPaymentMethods(options = undefined) {
     const query = listPaymentMethodsQuery(options);
@@ -565,7 +571,10 @@ function assertDirectMethodPaymentPayload(payload) {
   if (method !== PaymentMethod.CARD) {
     const cardField = CARD_ONLY_FIELDS.find(given);
     if (cardField) throw new ConfigurationError(`${cardField} can only be sent with paymentMethod CARD.`);
+  } else if (given('methodFeeQuoteToken')) {
+    throw new ConfigurationError('methodFeeQuoteToken cannot be sent with paymentMethod CARD.');
   }
+  if (given('methodFeeQuoteToken')) requireMethodFeeQuoteToken(payload.methodFeeQuoteToken);
   const otherBlock = METHOD_BLOCK_FIELDS.find((field) => field !== ownBlock && given(field));
   if (otherBlock) {
     throw new ConfigurationError(`paymentMethod ${method} takes only the '${ownBlock}' block; '${otherBlock}' must not be sent.`);

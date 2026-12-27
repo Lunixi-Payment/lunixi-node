@@ -654,3 +654,25 @@ function jsonResponse(status, body) {
     text: async () => JSON.stringify(body),
   };
 }
+
+// --- buyer fee of a non-card method (pricing / methodFeeQuoteToken) -----------------
+
+test('listPaymentMethods({ amount, currency }) asks for the priced methods', async () => {
+  const { client, calls } = makeClient();
+  await client.payments.listPaymentMethods({ paymentMethod: 'MOBILE_BILLING', amount: '100000', currency: 'TRY' });
+  assert.equal(calls[0].url, 'https://gw.example.com/api/v1/payments/methods?paymentMethod=MOBILE_BILLING&amount=100000&currency=TRY');
+  for (const options of [{ amount: '100000' }, { currency: 'TRY' }, { amount: '0', currency: 'TRY' }, { amount: '1', currency: 'try' }]) {
+    await assert.rejects(client.payments.listPaymentMethods(options), ConfigurationError);
+  }
+  assert.equal(calls.length, 1);
+});
+
+test('the fee quote token goes with a non-card method and never with a card', () => {
+  const base = () => new DirectMethodPaymentRequest('100000', 'TRY', 'ORD-1');
+  const body = base().withMethodFields('MOBILE_BILLING', null, { gsmNumber: '+905321234567' }).withMethodFeeQuoteToken('quote-1').toJSON();
+  assert.equal(body.methodFeeQuoteToken, 'quote-1');
+  assert.equal(body.amount, '100000');
+  assert.throws(() => base().withMethodFeeQuoteToken(' '), ConfigurationError);
+  assert.throws(() => base().withMethodFeeQuoteToken('x'.repeat(2049)), ConfigurationError);
+  assert.throws(() => base().withCard({ cardUserKey: 'u', cardToken: 't' }).withMethodFeeQuoteToken('quote-1').toJSON(), ConfigurationError);
+});
