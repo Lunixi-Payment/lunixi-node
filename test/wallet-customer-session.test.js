@@ -176,7 +176,7 @@ test('the portal routes never take an end-user id or an OTP channel', () => {
   assert.equal(WALLET_PORTAL_ROUTES.verifyOperationStepUp.path, '/api/portal/v1/wallet/me/operations/:operationId/step-up/verify');
   assert.equal(WALLET_PORTAL_ROUTES.completeQrPay.path, '/api/portal/v1/wallet/me/qr/pay/:qrId/complete');
   assert.equal(WALLET_PORTAL_ROUTES.revokePaymentCode.method, 'DELETE');
-  assert.equal(Object.keys(WALLET_PORTAL_ROUTES).length, 32);
+  assert.equal(Object.keys(WALLET_PORTAL_ROUTES).length, 33);
   assert.equal(WALLET_PORTAL_ROUTES.startEmailChange.path, '/api/portal/v1/wallet/auth/email-change');
   assert.equal(WALLET_PORTAL_ROUTES.startEmailChange.idempotencyKey, true);
   assert.deepEqual(WALLET_PORTAL_ROUTES.startEmailChange.required, ['newEmail', 'password']);
@@ -453,6 +453,7 @@ const PORTAL_INVOCATIONS = {
   completeW2W: (p) => p.completeW2W(OPERATION, { integrityHash: 'a'.repeat(64), nonce: 'b'.repeat(32), trustedActionToken: 'tat_1' }, 'w2w-complete-1'),
   startOperationStepUp: (p) => p.startOperationStepUp(OPERATION, { password: 'wallet-pass-2026', locale: 'tr' }, 'stepup_req_0001'),
   verifyOperationStepUp: (p) => p.verifyOperationStepUp(OPERATION, { challengeId: CHALLENGE, code: '123456' }),
+  priceQrPay: (p) => p.priceQrPay({ payload: 'LNX1|MERCHANT_DYNAMIC|TRY|sig', sourceWalletAccountId: ACCOUNT }),
   payQr: (p) => p.payQr({ payload: 'LNX1|P2P_STATIC|TRY|sig', sourceWalletAccountId: ACCOUNT, amount: '7500' }, 'qr-pay-1'),
   completeQrPay: (p) => p.completeQrPay(QR, { operationId: OPERATION, integrityHash: 'a'.repeat(64), nonce: 'b'.repeat(32), otpCode: '123456' }, 'qr-complete-1'),
   mintPaymentCode: (p) => p.mintPaymentCode('TRY'),
@@ -499,6 +500,23 @@ test('every portal route is reachable, signed, and keyed as its route says', asy
   const redeem = calls.find((call) => call.url.endsWith('/me/loyalty/redeem'));
   assert.equal(JSON.parse(redeem.body).idempotencyKey, 'redeem-key-0001', 'the redeem key travels in the body');
   assert.equal(redeem.headers['Idempotency-Key'], undefined);
+});
+
+test('portal: a dynamic QR is priced without a key and paid with the quote', async () => {
+  const { client, calls } = makeClient();
+  const store = new InMemoryWalletCustomerTokenStore();
+  const portal = client.wallet.portal({ customerKey: CUSTOMER_KEY, tokenStore: store });
+  await portal.saveSession(issued(1));
+  await portal.priceQrPay({ payload: 'LNX1|MERCHANT_DYNAMIC|TRY|sig', sourceWalletAccountId: ACCOUNT });
+  await portal.payQr({ payload: 'LNX1|MERCHANT_DYNAMIC|TRY|sig', sourceWalletAccountId: ACCOUNT, priceQuoteId: 'q-1' }, 'qr-pay-2');
+  assert.equal(calls[0].method, 'POST');
+  assert.match(calls[0].url, /\/api\/portal\/v1\/wallet\/me\/qr\/pay\/price$/);
+  assert.equal(calls[0].headers['Idempotency-Key'], undefined);
+  assert.deepEqual(JSON.parse(calls[0].body), { payload: 'LNX1|MERCHANT_DYNAMIC|TRY|sig', sourceWalletAccountId: ACCOUNT });
+  assert.equal(JSON.parse(calls[1].body).priceQuoteId, 'q-1');
+  await assert.rejects(() => portal.priceQrPay({ payload: 'LNX1|MERCHANT_DYNAMIC|TRY|sig', sourceWalletAccountId: 'not-a-uuid' }), ConfigurationError);
+  await assert.rejects(() => portal.payQr({ payload: 'p', sourceWalletAccountId: ACCOUNT, priceQuoteId: 'q'.repeat(129) }, 'qr-pay-3'), ConfigurationError);
+  assert.equal(calls.length, 2);
 });
 
 test('portal validation: step-up key and code, no OTP channel, amounts as minor-unit strings', async () => {

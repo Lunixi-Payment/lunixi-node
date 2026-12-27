@@ -150,12 +150,20 @@ const WALLET_PORTAL_ROUTES = freeze({
   },
 
   // Pay a scanned QR
+  // Instant discount quote for a business DYNAMIC QR (basket and amount from the QR): budget is
+  // reserved, the QR is not. A printed (static) QR carries no basket and is refused. The `quoteId`
+  // (2 minutes, single use) goes to `payQr` as `priceQuoteId`.
+  priceQrPay: {
+    method: 'POST', path: `${BASE}/me/qr/pay/price`, idempotencyKey: false,
+    required: ['payload', 'sourceWalletAccountId'],
+    rules: freeze({ payload: text(2048), sourceWalletAccountId: uuid }),
+  },
   payQr: {
     method: 'POST', path: `${BASE}/me/qr/pay`, idempotencyKey: true,
     required: ['payload', 'sourceWalletAccountId'],
-    // `amount` only for a static QR; a dynamic QR carries its own.
-    optional: ['amount', 'locale'],
-    rules: freeze({ payload: text(2048), sourceWalletAccountId: uuid, locale: text(8) }),
+    // `amount` only for a static QR; a dynamic QR carries its own. `priceQuoteId`: the quote of `priceQrPay`.
+    optional: ['amount', 'locale', 'priceQuoteId'],
+    rules: freeze({ payload: text(2048), sourceWalletAccountId: uuid, locale: text(8), priceQuoteId: text(128) }),
   },
   completeQrPay: {
     method: 'POST', path: `${BASE}/me/qr/pay/:qrId/complete`, idempotencyKey: true,

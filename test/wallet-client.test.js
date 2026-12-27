@@ -25,6 +25,14 @@ const {
   WalletBasketUnit,
   WalletBasketErrorCode,
   WALLET_BASKET_ITEM_FIELDS,
+  WalletPriceQuoteErrorCode,
+  WalletCampaignCalculatorType,
+  WalletCampaignApplyMode,
+  WalletCouponRedemptionChannel,
+  WalletPartnerCouponStatus,
+  WalletFundingCardSetupStatus,
+  WalletFundingCardFailureReason,
+  WalletTopupFormMethod,
   BasketItem,
   ConfigurationError,
   ApiError,
@@ -155,6 +163,10 @@ const INVOCATIONS = {
   'endUsers.updateKycLevel': (w) => w.endUsers.updateKycLevel(ID.endUser, { kycLevel: 'LOW', sourceRef: 'kyc-session-1' }, 'eu-kyc-1'),
   'endUsers.getLimits': (w) => w.endUsers.getLimits(ID.endUser, { operationType: 'W2W', currency: 'TRY' }),
   'endUsers.createWallet': (w) => w.endUsers.createWallet(ID.endUser, { name: 'Savings', currencies: ['TRY'] }, 'eu-wallet-1'),
+  'endUsers.startFundingCardSetup': (w) => w.endUsers.startFundingCardSetup(ID.endUser, { ...orderDetails(), returnUrl: 'https://shop.example/cards/result' }, 'fc-setup-1'),
+  'endUsers.getFundingCardSetup': (w) => w.endUsers.getFundingCardSetup(ID.endUser, ID.challenge),
+  'endUsers.listFundingCards': (w) => w.endUsers.listFundingCards(ID.endUser),
+  'endUsers.deleteFundingCard': (w) => w.endUsers.deleteFundingCard(ID.endUser, ID.reward),
   'wallets.createAccount': (w) => w.wallets.createAccount(ID.wallet, 'USD', 'wa-create-1'),
   'wallets.lookup': (w) => w.wallets.lookup({ walletNo: '1234567890' }),
   'deposits.listInstructions': (w) => w.deposits.listInstructions(ID.endUser),
@@ -193,6 +205,7 @@ const INVOCATIONS = {
   'payments.request': (w) => w.payments.request({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', orderRef: 'ord-1', basketItems: BASKET, orderDescription: '2 items' }, 'pay-req-1'),
   'payments.platformBuy': (w) => w.payments.platformBuy({ businessExternalCustomerId: 'business-4821', buyerExternalCustomerId: 'user-1093', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', orderRef: 'ord-1', basketItems: BASKET, orderDescription: '2 items' }, 'pay-platform-1'),
   'payments.quote': (w) => w.payments.quote({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', couponCode: 'YAZ2027', pointsToUse: '500' }),
+  'payments.priceBasket': (w) => w.payments.priceBasket({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', basketItems: BASKET, orderDescription: '2 items' }),
   'payments.approve': (w) => w.payments.approve(ID.operation, { buyerEndUserId: ID.endUser, integrityHash: HEX, nonce: NONCE }, 'pay-approve-1'),
   'payments.collect': (w) => w.payments.collect({ code: 'CPM123456', amount: '4990', currency: 'TRY', basketItems: BASKET }, 'pay-collect-1'),
   'payments.get': (w) => w.payments.get(ID.operation),
@@ -249,6 +262,9 @@ const INVOCATIONS = {
   'referrals.list': (w) => w.referrals.list(),
   'referrals.get': (w) => w.referrals.get(ID.reward),
   'coupons.redeem': (w) => w.coupons.redeem({ programId: ID.program, endUserId: ID.endUser }, 'redeemCoupon-1'),
+  'coupons.claimCode': (w) => w.coupons.claimCode(ID.reward, { programId: ID.program, endUserId: ID.endUser, requestRef: 'claim-1', language: 'tr' }),
+  'coupons.verifyPartner': (w) => w.coupons.verifyPartner({ programId: ID.program, couponCode: 'PARTNER2027' }),
+  'coupons.redeemPartner': (w) => w.coupons.redeemPartner({ programId: ID.program, couponCode: 'PARTNER2027', partnerReference: 'pos-1' }, 'partner-redeem-1'),
   'coupons.listForEndUser': (w) => w.coupons.listForEndUser(ID.endUser, { programId: ID.program }),
   'coupons.createCode': (w) => w.coupons.createCode(ID.reward, { code: '123456' }),
   'coupons.generateCodes': (w) => w.coupons.generateCodes(ID.reward, { count: 10 }, 'generateCouponCodes-1'),
@@ -331,7 +347,7 @@ test('every wallet call is signed the way SignatureGuard verifies it', async () 
   }
 });
 
-test('the methods reach all 151 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
+test('the methods reach all 159 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
   const { client, calls } = makeClient(walletResponder);
   for (const invoke of Object.values(INVOCATIONS)) await invoke(client.wallet);
   const hit = new Set();
@@ -342,7 +358,7 @@ test('the methods reach all 151 wallet routes, each with the gateway\'s Idempote
     const hasKey = Boolean(call.headers['Idempotency-Key']);
     assert.equal(hasKey, WALLET_ROUTES[name].idempotencyKey, `${name}: Idempotency-Key ${hasKey ? 'sent' : 'missing'}`);
   }
-  assert.equal(Object.keys(WALLET_ROUTES).length, 151);
+  assert.equal(Object.keys(WALLET_ROUTES).length, 159);
   assert.deepEqual([...hit].sort(), Object.keys(WALLET_ROUTES).sort());
 });
 
@@ -652,4 +668,95 @@ test('basket: values follow the gateway', async () => {
     () => client.wallet.payments.request({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', basketItems: BASKET }, 'k-basket'),
     (error) => error instanceof ApiError && error.code === WalletBasketErrorCode.TOTAL_MISMATCH,
   );
+});
+
+test('instant discount: priceBasket is sent without a key and the payments carry the quote', async () => {
+  const { client, calls } = makeClient();
+  const w = client.wallet;
+  await w.payments.priceBasket({ paymentCode: 'CPM123456', amount: '4990', currency: 'TRY', basketItems: BASKET });
+  await w.payments.request({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', basketItems: BASKET, priceQuoteId: 'q-1' }, 'pq-1');
+  await w.payments.collect({ code: 'CPM123456', amount: '4990', currency: 'TRY', basketItems: BASKET, priceQuoteId: 'q-1' }, 'pq-2');
+  assert.equal(calls[0].method, 'POST');
+  assert.match(calls[0].url, /\/api\/v1\/wallet\/baskets\/price$/);
+  assert.equal(calls[0].headers['Idempotency-Key'], undefined);
+  assert.deepEqual(JSON.parse(calls[0].body), { paymentCode: 'CPM123456', amount: '4990', currency: 'TRY', basketItems: BASKET });
+  assert.equal(JSON.parse(calls[1].body).priceQuoteId, 'q-1');
+  assert.equal(JSON.parse(calls[2].body).priceQuoteId, 'q-1');
+  const sent = calls.length;
+  await assert.rejects(() => w.payments.priceBasket({ amount: '4990', currency: 'TRY', basketItems: BASKET, businessAccountId: ID.business }), /does not accept businessAccountId/);
+  await assert.rejects(() => w.payments.priceBasket({ amount: '4990', currency: 'TRY' }), /basketItems/);
+  assert.equal(calls.length, sent);
+});
+
+test('funding cards: setup with the key, read, list and delete', async () => {
+  const { client, calls } = makeClient();
+  const w = client.wallet;
+  await w.endUsers.startFundingCardSetup(ID.endUser, { ...orderDetails(), returnUrl: 'https://shop.example/cards/result' }, 'fc-setup-1');
+  await w.endUsers.getFundingCardSetup(ID.endUser, ID.challenge);
+  await w.endUsers.listFundingCards(ID.endUser);
+  await w.endUsers.deleteFundingCard(ID.endUser, ID.reward);
+  assert.match(calls[0].url, new RegExp(`/end-users/${ID.endUser}/funding-cards/setup$`));
+  assert.equal(calls[0].headers['Idempotency-Key'], 'fc-setup-1');
+  assert.equal(JSON.parse(calls[0].body).returnUrl, 'https://shop.example/cards/result');
+  assert.match(calls[1].url, new RegExp(`/funding-cards/setups/${ID.challenge}$`));
+  assert.equal(calls[2].method, 'GET');
+  assert.match(calls[2].url, /\/funding-cards$/);
+  assert.equal(calls[3].method, 'DELETE');
+  assert.match(calls[3].url, new RegExp(`/funding-cards/${ID.reward}$`));
+  const sent = calls.length;
+  await assert.rejects(() => w.endUsers.startFundingCardSetup(ID.endUser, orderDetails()), /Idempotency-Key/);
+  await assert.rejects(() => w.endUsers.startFundingCardSetup(ID.endUser, { returnUrl: 'https://shop.example/r' }, 'fc-setup-2'), /requires buyer, billingAddress/);
+  assert.equal(calls.length, sent);
+});
+
+test('coupon codes: claim and partner verify without a key, partner redeem with one', async () => {
+  const { client, calls } = makeClient();
+  const w = client.wallet;
+  await w.coupons.claimCode(ID.reward, { programId: ID.program, endUserId: ID.endUser, requestRef: 'claim-1' });
+  await w.coupons.verifyPartner({ programId: ID.program, couponCode: 'PARTNER2027' });
+  await w.coupons.redeemPartner({ programId: ID.program, couponCode: 'PARTNER2027', partnerReference: 'pos-1' }, 'partner-redeem-1');
+  await w.coupons.listRedemptions({ channel: 'PARTNER' });
+  assert.match(calls[0].url, new RegExp(`/campaigns/${ID.reward}/claim-code$`));
+  assert.equal(calls[0].headers['Idempotency-Key'], undefined);
+  assert.match(calls[1].url, /\/coupons\/partner\/verify$/);
+  assert.equal(calls[1].headers['Idempotency-Key'], undefined);
+  assert.match(calls[2].url, /\/coupons\/partner\/redeem$/);
+  assert.equal(calls[2].headers['Idempotency-Key'], 'partner-redeem-1');
+  assert.deepEqual(JSON.parse(calls[2].body), { programId: ID.program, couponCode: 'PARTNER2027', partnerReference: 'pos-1' });
+  assert.equal(new URL(calls[3].url).searchParams.get('channel'), 'PARTNER');
+  const sent = calls.length;
+  await assert.rejects(() => w.coupons.redeemPartner({ programId: ID.program, couponCode: 'PARTNER2027' }), /Idempotency-Key/);
+  await assert.rejects(() => w.coupons.claimCode(ID.reward, { programId: ID.program }), /requires endUserId/);
+  assert.equal(calls.length, sent);
+});
+
+test('top-up form methods and the new campaign fields are sent as given', async () => {
+  const { client, calls } = makeClient();
+  const w = client.wallet;
+  await w.topups.startCard({ creditWalletAccountId: ID.account, amount: '25000', currency: 'TRY', ...orderDetails(), paymentMethods: [WalletTopupFormMethod.CARD, WalletTopupFormMethod.BANK_TRANSFER] }, 'tc-1');
+  await w.campaigns.create({ programId: ID.program, name: 'Till', asset: 'TRY', calculatorType: WalletCampaignCalculatorType.NTH_ITEM_DISCOUNT, calculatorParams: { nth: 2, bps: 5000 }, applyMode: WalletCampaignApplyMode.INSTANT, rewardSpendScope: { categories: ['GROCERY'] } });
+  await w.campaigns.create({ programId: ID.program, name: 'Partner', asset: 'TRY', kind: 'COUPON', redemptionChannel: WalletCouponRedemptionChannel.PARTNER, partnerName: 'Cinema' });
+  await w.campaigns.createFromTemplate({ templateKey: 'BUNDLE', programId: ID.program, name: 'Bundle', asset: 'TRY', rewardQuantity: '0', basketMatch: { anyOf: { sku: 'A-1' }, minQuantity: '2' }, rewardBasketMatch: { anyOf: { sku: 'B-1' } } });
+  await w.campaigns.updateVersion(ID.reward, { rewardSpendScope: {}, applyMode: WalletCampaignApplyMode.CASHBACK });
+  const bodies = calls.map((call) => JSON.parse(call.body));
+  assert.deepEqual(bodies[0].paymentMethods, ['CARD', 'BANK_TRANSFER']);
+  assert.equal(bodies[1].applyMode, 'INSTANT');
+  assert.deepEqual(bodies[1].rewardSpendScope, { categories: ['GROCERY'] });
+  assert.equal(bodies[1].calculatorType, 'nth_item_discount');
+  assert.equal(bodies[2].redemptionChannel, 'PARTNER');
+  assert.equal(bodies[2].partnerName, 'Cinema');
+  assert.equal(bodies[3].rewardQuantity, '0');
+  assert.deepEqual(bodies[3].rewardBasketMatch, { anyOf: { sku: 'B-1' } });
+  assert.deepEqual(bodies[4], { rewardSpendScope: {}, applyMode: 'CASHBACK' });
+});
+
+test('instant discount, funding card, partner coupon and campaign values follow the gateway', () => {
+  assert.deepEqual(Object.values(WalletPriceQuoteErrorCode), ['WALLET_PRICE_QUOTE_INVALID', 'WALLET_PRICE_QUOTE_EXPIRED', 'WALLET_PRICE_QUOTE_USED', 'WALLET_PRICE_QUOTE_MISMATCH', 'WALLET_PRICE_QUOTE_NOT_FOUND']);
+  assert.deepEqual(Object.values(WalletCampaignCalculatorType), ['fixed_amount', 'percentage', 'tiered', 'multiplier', 'fee_based', 'progressive', 'nth_item_discount', 'fixed_price', 'bundle']);
+  assert.deepEqual(Object.values(WalletCampaignApplyMode), ['CASHBACK', 'INSTANT']);
+  assert.deepEqual(Object.values(WalletCouponRedemptionChannel), ['WALLET', 'PARTNER']);
+  assert.deepEqual(Object.values(WalletPartnerCouponStatus), ['VALID', 'REDEEMED', 'EXPIRED', 'INACTIVE', 'NOT_CLAIMED']);
+  assert.deepEqual(Object.values(WalletFundingCardSetupStatus), ['PENDING', 'COMPLETED', 'FAILED']);
+  assert.deepEqual(Object.values(WalletFundingCardFailureReason), ['CARD_VERIFICATION_FAILED', 'EXPIRED', 'CARD_NOT_SAVED', 'CARD_STORAGE_DISABLED']);
+  assert.deepEqual(Object.values(WalletTopupFormMethod), ['CARD', 'BANK_TRANSFER', 'OPEN_BANKING', 'SHOPPING_LOAN']);
 });

@@ -186,6 +186,10 @@ class WalletEndUsers {
     return unwrap(await this.call('reopenEndUser', { endUserId }, compact({ reason, externalCustomerId }), idempotencyKey));
   }
 
+  /**
+   * `{ balances }`; each row carries `rewardScopes` (`[{ amountMinor, categories, merchantIds,
+   * storeCodes, earliestExpiresAt }]`): the part of `rewardSpendableMinor` spendable only there.
+   */
   async getBalances(endUserId) {
     return unwrap(await this.call('getBalances', { endUserId }));
   }
@@ -206,6 +210,38 @@ class WalletEndUsers {
 
   async createWallet(endUserId, { name, currencies } = {}, idempotencyKey) {
     return unwrap(await this.call('createWallet', { endUserId }, compact({ name, currencies }), idempotencyKey));
+  }
+
+  /**
+   * Starts adding a funding card to the end user's wallet, without a charge
+   * (`POST /end-users/:endUserId/funding-cards/setup`, key required). Body: `buyer` and
+   * `billingAddress` (the card top-up rule: a missing field is 400
+   * `payment.order.field_required` with the paths in `details.fields`); optional `returnUrl`
+   * (https, at most 2048, no fragment; `setupId` and `status` are added to it) and
+   * `shippingAddress`. Answer: `{ setupId, endUserId, status, url, expiresAt, cardId, card,
+   * alreadySaved, failureReason, createdAt, completedAt }`; send the customer to `url` (30
+   * minutes). The result comes with `wallet.funding_card.added` / `wallet.funding_card.failed`.
+   */
+  async startFundingCardSetup(endUserId, request, idempotencyKey) {
+    return unwrap(await this.call('startFundingCardSetup', { endUserId }, request, idempotencyKey));
+  }
+
+  /** A funding card setup: the same shape as the start answer; `url` only while PENDING. */
+  async getFundingCardSetup(endUserId, setupId) {
+    return unwrap(await this.call('getFundingCardSetup', { endUserId, setupId }));
+  }
+
+  /**
+   * The end user's saved funding cards, masked only: `{ items: [{ id, name, maskedNumber,
+   * lastFour, expireMonth, expireYear, brand, bankName, createdAt }], cardStorageEnabled }`.
+   */
+  async listFundingCards(endUserId) {
+    return unwrap(await this.call('listFundingCards', { endUserId }));
+  }
+
+  /** Removes a saved funding card from the end user's wallet: `{ deleted: true }`. */
+  async deleteFundingCard(endUserId, cardId) {
+    return unwrap(await this.call('deleteFundingCard', { endUserId, cardId }));
   }
 }
 
@@ -418,6 +454,8 @@ class WalletTopups {
    * `identityNumber`, `email`, `gsmNumber`, `ip`) and `billingAddress` are
    * required; a missing field is 400 `payment.order.field_required` and
    * `error.response.details.fields` lists the paths. Retry with a new key.
+   * Optional `paymentMethods` (`WalletTopupFormMethod` codes) narrows the methods the payment
+   * form opens; a method the program's top-up form does not offer is 400.
    */
   async startCard(request, idempotencyKey) {
     return unwrap(await this.call('startCardTopup', {}, request, idempotencyKey));
@@ -489,6 +527,7 @@ class WalletPayments {
    * Asks the buyer (by wallet number or phone) to pay; approve with `approve()`.
    * `basketItems` is required (at least one item, prices adding up to
    * `amount`); `orderDescription` is the order title the buyer sees.
+   * Optional `priceQuoteId` (from `priceBasket()`) applies the instant discount.
    * Optional `couponCode` and `pointsToUse` (positive integer string) apply a
    * coupon and loyalty points at payment: the answer adds `discountTotal`,
    * `customerCharge` (taken from the buyer's balance: `buyerTotalCharge` −
@@ -521,6 +560,20 @@ class WalletPayments {
    */
   async quote(request) {
     return unwrap(await this.call('quotePaymentDiscount', {}, request));
+  }
+
+  /**
+   * Instant discount at the till, before payment (`POST /baskets/price`, no key). Body:
+   * `amount`, `currency`, `basketItems` (checked as for `request()`), the customer as
+   * `buyerWalletNo`, `buyerPhone` or `paymentCode` (only read, not used up), optional
+   * `orderDescription`. Answer: `{ quoteId, currency, amount, discountTotal, payableAmount,
+   * expiresAt, discounts: [{ campaignId, amount, lines: [{ lineNo, amount }] }] }`. `quoteId` is
+   * `null` when no INSTANT campaign applies; otherwise send it as `priceQuoteId` on `request()`,
+   * `platformBuy()` or `collect()` within 2 minutes, with the same customer, terminal, basket and
+   * amount (single use; refusals: `WalletPriceQuoteErrorCode`).
+   */
+  async priceBasket(request) {
+    return unwrap(await this.call('priceBasket', {}, request));
   }
 
   async approve(operationId, request, idempotencyKey) {
@@ -562,6 +615,10 @@ class WalletPayments {
    * retry with the same key; a repeat returns the same refund with
    * `replayed: true`; a new key is a new refund. Send it with the key of a terminal bound to the business
    * account that received the payment; another business account's key gets 404.
+   * `refundedAmount` includes the coupon / points discount; what goes back to the customer is
+   * `customerRefundAmount` (`customerCashAmount` to the main balance, `customerRewardAmount` to the
+   * reward balance), the discount's payer gets `discountRefundAmount`; `totalCustomerRefunded` sums
+   * every refund. They are `null` on an old refund whose split cannot be proven.
    */
   async refund(operationId, request, idempotencyKey) {
     return unwrap(await this.call('refundPayment', { operationId }, request ?? {}, idempotencyKey));
@@ -976,6 +1033,18 @@ class WalletCoupons {
   }
 
   /**
+   * "Get code": gives the customer one of the coupon campaign's free codes
+   * (`POST /campaigns/:campaignId/claim-code`, permission `wallet:reward:event`). Body:
+   * `programId`, `endUserId`; optional `requestRef` (the same reference returns the same code),
+   * `language`. Answer: `{ coupon: { code, campaignId, title, description, imageUrl, validUntil,
+   * redemptionChannel, partnerName } | null, alreadyClaimed }`; no codes left is 409
+   * `WALLET_COUPON_OUT_OF_STOCK`. Sends `wallet.coupon.claimed` (without the code).
+   */
+  async claimCode(campaignId, request) {
+    return unwrap(await this.call('claimCouponCode', { campaignId }, request));
+  }
+
+  /**
    * The end user's coupons. Filters: `programId`, `language` (`programId` required).
    * (`GET /end-users/:endUserId/coupons`)
    */
@@ -1019,10 +1088,32 @@ class WalletCoupons {
   }
 
   /**
-   * Coupon redemptions. Filters: `campaignId`, `endUserId`, `status`, `limit`. (`GET /coupon-redemptions`)
+   * Coupon redemptions. Filters: `campaignId`, `endUserId`, `status`, `limit`, `channel` (APP, QR, API,
+   * PANEL, PAYMENT, PARTNER). (`GET /coupon-redemptions`)
    */
   async listRedemptions(filters = {}) {
     return toPage(await this.call('listCouponRedemptions', { query: filters }));
+  }
+
+  /**
+   * Partner: checks a partner coupon code without using it (`POST /coupons/partner/verify`,
+   * the partner's key with `wallet:coupon:partner`). Body: `programId`, `couponCode`. Answer:
+   * `{ coupon: { couponCode, campaignId, campaignName, partnerName, status, validUntil,
+   * claimedAt, redemptionId, redeemedAt, partnerReference } | null }`; `status` is a
+   * `WalletPartnerCouponStatus`. Only this partner's codes are visible.
+   */
+  async verifyPartner(request) {
+    return unwrap(await this.call('verifyPartnerCoupon', {}, request));
+  }
+
+  /**
+   * Partner: marks a partner coupon code as used (`POST /coupons/partner/redeem`, key
+   * required). Body: `programId`, `couponCode`; optional `partnerReference` (your order or
+   * receipt number). The same code with the same reference returns the same use with
+   * `replayed: true`; another reference is 409 `WALLET_COUPON_ALREADY_REDEEMED`.
+   */
+  async redeemPartner(request, idempotencyKey) {
+    return unwrap(await this.call('redeemPartnerCoupon', {}, request, idempotencyKey));
   }
 }
 
@@ -1089,8 +1180,12 @@ class WalletCampaigns {
    * Creates a campaign (and its first DRAFT version) from a template. Body: `templateKey`, `programId`,
    * `name`, `asset`, `rewardQuantity`; optional `eventTypeCode`, `minAmountMinor`, `rewardType`,
    * `rewardOptions`, `payerType`, `payerAccountRef`, `totalBudgetMinor`, `startsAt`, `endsAt`,
-   * `displayMetadata`, `refereeRewardQuantity`, `bonusQuantity`, `tierEveryN`.
-   * (`POST /campaign-templates/campaigns`)
+   * `displayMetadata`, `refereeRewardQuantity`, `bonusQuantity`, `tierEveryN`, `basketMatch`,
+   * `rewardBasketMatch`. Basket templates (NTH_ITEM_DISCOUNT, FIXED_PRICE, BUNDLE): `basketMatch` is the
+   * campaign product (`{ anyOf: { productCategory?, category1?, sku?, barcode? }, minLineAmount?,
+   * minQuantity? }`), `rewardBasketMatch` the BUNDLE reward product; `rewardQuantity` is the discount in
+   * bps (NTH_ITEM_DISCOUNT), the price of a 2-item group (FIXED_PRICE) or the reward product's price
+   * (BUNDLE, `"0"` = free). (`POST /campaign-templates/campaigns`)
    */
   async createFromTemplate(request) {
     return unwrap(await this.call('createCampaignFromTemplate', {}, request));
@@ -1108,7 +1203,11 @@ class WalletCampaigns {
    * `perUserCapMinor`, `displayMetadata`, `ruleSet`, `calculatorType`, `calculatorParams`, `kind`,
    * `rewardForm`, `rewardTransferable`, `rewardExpiryDays`, `rewardConfig`, `rewardLimits`,
    * `reviewTimeoutHours`, `reviewTimeoutAction`, `budgetAlertPercent`, `paidRewardOnReversal`, `rewardType`,
-   * `rewardOptions`, `variants`. (`POST /campaigns`)
+   * `rewardOptions`, `variants`, `ownerMerchantId`, `rewardSpendScope` (SPENDABLE reward only: `{ categories?,
+   * merchants?, storeCodes? }`, lists AND-ed, values OR-ed), `applyMode` (`WalletCampaignApplyMode`),
+   * `redemptionChannel` (COUPON only, fixed: `WalletCouponRedemptionChannel`) and `partnerName` (required
+   * with PARTNER). `calculatorType`: `WalletCampaignCalculatorType`. Reads carry `redemptionChannel`,
+   * `partnerName`. (`POST /campaigns`)
    */
   async create(request) {
     return unwrap(await this.call('createCampaign', {}, request));
@@ -1128,7 +1227,8 @@ class WalletCampaigns {
   }
 
   /**
-   * Adds a DRAFT version to a campaign. Optional: `ruleSet`, `calculatorType`, `calculatorParams`,
+   * Adds a DRAFT version to a campaign (`rewardSpendScope` is not inherited from the previous version;
+   * `applyMode` CASHBACK | INSTANT). Optional: `rewardSpendScope`, `applyMode`, `ruleSet`, `calculatorType`, `calculatorParams`,
    * `rewardConfig`. (`POST /campaigns/:campaignId/versions`)
    */
   async createVersion(campaignId, request = {}) {
@@ -1136,7 +1236,8 @@ class WalletCampaigns {
   }
 
   /**
-   * Changes a DRAFT version. Optional: `ruleSet`, `calculatorType`, `calculatorParams`, `rewardConfig`.
+   * Changes a DRAFT version. Optional: `ruleSet`, `calculatorType`, `calculatorParams`, `rewardConfig`,
+   * `rewardSpendScope` (omit to keep it, `{}` removes it), `applyMode`.
    * (`PATCH /campaign-versions/:versionId`)
    */
   async updateVersion(versionId, request = {}) {

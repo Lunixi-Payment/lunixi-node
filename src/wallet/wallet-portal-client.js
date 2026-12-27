@@ -190,7 +190,16 @@ class WalletPortalClient {
 
   // ── QR payment ─────────────────────────────────────────────────────────
 
-  /** Pays a scanned QR: `amount` only for a static QR. */
+  /**
+   * Instant discount quote for a business dynamic QR before paying it: `{ quoteId, currency, amount,
+   * discountTotal, payableAmount, expiresAt, discounts }`. `quoteId` is `null` when no campaign
+   * applies; otherwise pass it to `payQr` as `priceQuoteId` within 2 minutes. A static QR is refused.
+   */
+  async priceQrPay(request) {
+    return unwrap(await sendPortal(this, 'priceQrPay', {}, request));
+  }
+
+  /** Pays a scanned QR: `amount` only for a static QR; optional `priceQuoteId` from `priceQrPay`. */
   async payQr(request, idempotencyKey) {
     return unwrap(await sendPortal(this, 'payQr', {}, request, idempotencyKey));
   }

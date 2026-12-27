@@ -3930,6 +3930,63 @@ export interface WalletCardTopupRequest {
   /** Required: `address`, `city`, `country`, `zipCode`; `contactName` defaults to the buyer's full name. */
   billingAddress: AddressFields;
   shippingAddress?: AddressFields;
+  /** Methods the payment form opens (at most 16); only narrows the program's top-up form setting. */
+  paymentMethods?: Array<WalletTopupFormMethodValue | (string & {})>;
+}
+/** `endUsers.startFundingCardSetup()`: buyer and billing address as for a card top-up; no charge. */
+export interface WalletFundingCardSetupRequest {
+  /** https only, at most 2048, no fragment; `setupId` and `status` are added to it. Lunixi's result page when left out. */
+  returnUrl?: string;
+  buyer: BuyerFields;
+  billingAddress: AddressFields;
+  shippingAddress?: AddressFields;
+}
+/** Masked details of a saved funding card. */
+export interface WalletFundingCard extends JsonObject {
+  id: string;
+  name: string | null;
+  maskedNumber: string;
+  lastFour: string;
+  expireMonth: string;
+  expireYear: string;
+  brand: string | null;
+  bankName: string | null;
+  createdAt: string;
+}
+/** A funding card setup (start and get answers). `url` is set only while PENDING (30 minutes). */
+export interface WalletFundingCardSetup extends JsonObject {
+  setupId: string;
+  endUserId: string;
+  status: WalletFundingCardSetupStatusValue | (string & {});
+  url: string | null;
+  expiresAt: string;
+  cardId: string | null;
+  card: JsonObject | null;
+  /** The card was already in the wallet: the existing `cardId` is returned. */
+  alreadySaved: boolean;
+  failureReason: WalletFundingCardFailureReasonValue | (string & {}) | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+/** `data` of `wallet.funding_card.added`. */
+export interface WalletFundingCardAddedEventData extends JsonObject {
+  programId: string;
+  endUserId: string;
+  externalCustomerId: string | null;
+  setupId: string;
+  cardId: string;
+  card: { brand: string | null; lastFour: string; expireMonth: string; expireYear: string; bankName: string | null };
+  alreadySaved: boolean;
+  occurredAt: string;
+}
+/** `data` of `wallet.funding_card.failed`. */
+export interface WalletFundingCardFailedEventData extends JsonObject {
+  programId: string;
+  endUserId: string;
+  externalCustomerId: string | null;
+  setupId: string;
+  reason: WalletFundingCardFailureReasonValue | (string & {});
+  occurredAt: string;
 }
 export interface WalletTopupRefundRequest {
   reason: string;
@@ -3964,6 +4021,56 @@ export const WalletBasketErrorCode: {
   readonly TOO_LARGE: 'WALLET_BASKET_TOO_LARGE';
 };
 export type WalletBasketErrorCodeValue = (typeof WalletBasketErrorCode)[keyof typeof WalletBasketErrorCode];
+/** Refusals of an instant discount quote sent as `priceQuoteId`. */
+export const WalletPriceQuoteErrorCode: {
+  /** 422 */ readonly INVALID: 'WALLET_PRICE_QUOTE_INVALID';
+  /** 410 — older than 2 minutes */ readonly EXPIRED: 'WALLET_PRICE_QUOTE_EXPIRED';
+  /** 409 */ readonly USED: 'WALLET_PRICE_QUOTE_USED';
+  /** 409 — customer, terminal, basket or amount differs */ readonly MISMATCH: 'WALLET_PRICE_QUOTE_MISMATCH';
+  /** 404 */ readonly NOT_FOUND: 'WALLET_PRICE_QUOTE_NOT_FOUND';
+};
+export type WalletPriceQuoteErrorCodeValue = (typeof WalletPriceQuoteErrorCode)[keyof typeof WalletPriceQuoteErrorCode];
+/** `calculatorType` of a campaign; the basket calculators are CASHBACK only. */
+export const WalletCampaignCalculatorType: {
+  readonly FIXED_AMOUNT: 'fixed_amount';
+  readonly PERCENTAGE: 'percentage';
+  readonly TIERED: 'tiered';
+  readonly MULTIPLIER: 'multiplier';
+  readonly FEE_BASED: 'fee_based';
+  readonly PROGRESSIVE: 'progressive';
+  readonly NTH_ITEM_DISCOUNT: 'nth_item_discount';
+  readonly FIXED_PRICE: 'fixed_price';
+  readonly BUNDLE: 'bundle';
+};
+export type WalletCampaignCalculatorTypeValue = (typeof WalletCampaignCalculatorType)[keyof typeof WalletCampaignCalculatorType];
+export const WalletCampaignApplyMode: { readonly CASHBACK: 'CASHBACK'; readonly INSTANT: 'INSTANT' };
+export type WalletCampaignApplyModeValue = (typeof WalletCampaignApplyMode)[keyof typeof WalletCampaignApplyMode];
+export const WalletCouponRedemptionChannel: { readonly WALLET: 'WALLET'; readonly PARTNER: 'PARTNER' };
+export type WalletCouponRedemptionChannelValue = (typeof WalletCouponRedemptionChannel)[keyof typeof WalletCouponRedemptionChannel];
+export const WalletPartnerCouponStatus: {
+  readonly VALID: 'VALID';
+  readonly REDEEMED: 'REDEEMED';
+  readonly EXPIRED: 'EXPIRED';
+  readonly INACTIVE: 'INACTIVE';
+  readonly NOT_CLAIMED: 'NOT_CLAIMED';
+};
+export type WalletPartnerCouponStatusValue = (typeof WalletPartnerCouponStatus)[keyof typeof WalletPartnerCouponStatus];
+export const WalletFundingCardSetupStatus: { readonly PENDING: 'PENDING'; readonly COMPLETED: 'COMPLETED'; readonly FAILED: 'FAILED' };
+export type WalletFundingCardSetupStatusValue = (typeof WalletFundingCardSetupStatus)[keyof typeof WalletFundingCardSetupStatus];
+export const WalletFundingCardFailureReason: {
+  readonly CARD_VERIFICATION_FAILED: 'CARD_VERIFICATION_FAILED';
+  readonly EXPIRED: 'EXPIRED';
+  readonly CARD_NOT_SAVED: 'CARD_NOT_SAVED';
+  readonly CARD_STORAGE_DISABLED: 'CARD_STORAGE_DISABLED';
+};
+export type WalletFundingCardFailureReasonValue = (typeof WalletFundingCardFailureReason)[keyof typeof WalletFundingCardFailureReason];
+export const WalletTopupFormMethod: {
+  readonly CARD: 'CARD';
+  readonly BANK_TRANSFER: 'BANK_TRANSFER';
+  readonly OPEN_BANKING: 'OPEN_BANKING';
+  readonly SHOPPING_LOAN: 'SHOPPING_LOAN';
+};
+export type WalletTopupFormMethodValue = (typeof WalletTopupFormMethod)[keyof typeof WalletTopupFormMethod];
 /** Fields of one wallet basket item. */
 export const WALLET_BASKET_ITEM_FIELDS: {
   readonly required: readonly ['id', 'name', 'price', 'category1', 'itemType'];
@@ -4115,6 +4222,66 @@ export interface WalletCouponRedeemedEventData extends JsonObject {
   discountAmount?: string;
   currency?: string;
 }
+/** `data` of `wallet.coupon.claimed`: a customer got a code with "Get code" (the code itself is not sent). */
+export interface WalletCouponClaimedEventData extends JsonObject {
+  programId: string;
+  campaignId: string;
+  couponCodeId: string;
+  endUserId: string;
+  channel: 'APP' | 'API' | (string & {});
+  redemptionChannel: WalletCouponRedemptionChannelValue | (string & {});
+  partnerName: string | null;
+  validUntil: string | null;
+  occurredAt: string;
+}
+/** `coupons.claimCode()` answer. */
+export interface WalletCouponClaimResult extends JsonObject {
+  coupon: { code: string; campaignId: string; title: string; description: string; imageUrl: string | null; validUntil: string | null; redemptionChannel: string; partnerName: string | null } | null;
+  /** The customer was at the per-customer limit: the code they hold. */
+  alreadyClaimed: boolean;
+}
+/** A partner coupon as the partner sees it (no customer data). */
+export interface WalletPartnerCoupon extends JsonObject {
+  couponCode: string;
+  campaignId: string;
+  campaignName: string;
+  partnerName: string;
+  status: WalletPartnerCouponStatusValue | (string & {});
+  validUntil: string | null;
+  claimedAt: string | null;
+  redemptionId: string | null;
+  redeemedAt: string | null;
+  partnerReference: string | null;
+}
+/** `payments.priceBasket()` body: the customer by wallet number, phone or payment code (only read). */
+export interface WalletPriceBasketRequest {
+  amount: WalletAmount;
+  currency: string;
+  basketItems: Array<WalletBasketItemInput | BasketItem>;
+  orderDescription?: string;
+  buyerWalletNo?: string;
+  buyerPhone?: string;
+  paymentCode?: string;
+}
+/** Instant discount quote (`payments.priceBasket()`, portal `priceQrPay()`). */
+export interface WalletPriceQuote extends JsonObject {
+  /** `null` when no campaign applies; otherwise `priceQuoteId` of the payment (2 minutes, single use). */
+  quoteId: string | null;
+  currency: string;
+  amount: string;
+  discountTotal: string;
+  payableAmount: string;
+  expiresAt: string | null;
+  discounts: Array<{ campaignId: string; amount: string; lines: Array<{ lineNo: number; amount: string }> }>;
+}
+/** One spending scope of the reward balance (`rewardScopes` of a balance row). */
+export interface WalletRewardScopeBalance {
+  amountMinor: string;
+  categories: string[];
+  merchantIds: string[];
+  storeCodes: string[];
+  earliestExpiresAt: string;
+}
 /** `data` of `wallet.campaign.budget_changed`: an approved budget change was applied. */
 export interface WalletCampaignBudgetChangedEventData extends JsonObject {
   programId: string;
@@ -4170,6 +4337,8 @@ export interface WalletPaymentRequest {
   couponCode?: string;
   /** Loyalty points used at payment (positive integer string). */
   pointsToUse?: string;
+  /** Instant discount quote from `priceBasket()`. */
+  priceQuoteId?: string;
 }
 /**
  * `payments.platformBuy()` (key permission `wallet:payment:platform`): the
@@ -4236,6 +4405,16 @@ export interface WalletPaymentRefundResult extends JsonObject {
   totalRefunded: string;
   remainingAmount: string;
   items: WalletPaymentRefundItem[];
+  /** What goes back to the customer (`refundedAmount` includes the discount); `null` when not provable. */
+  customerRefundAmount: string | null;
+  /** Of it, to the main balance. */
+  customerCashAmount: string | null;
+  /** Of it, to the reward balance. */
+  customerRewardAmount: string | null;
+  /** The discount's share returned to its payer. */
+  discountRefundAmount: string | null;
+  /** Every refund to the customer so far, this one included. */
+  totalCustomerRefunded: string | null;
   replayed: boolean;
 }
 export interface WalletCollectRequest {
@@ -4250,6 +4429,8 @@ export interface WalletCollectRequest {
   orderDescription?: string;
   /** Coupon applied at payment. Points are attached to the payment code by the customer, not sent here. */
   couponCode?: string;
+  /** Instant discount quote from `priceBasket()` (taken with the same payment code). */
+  priceQuoteId?: string;
 }
 export interface WalletCreateQrRequest {
   qrType: WalletQrTypeValue;
@@ -4306,6 +4487,11 @@ export class WalletEndUsers {
   updateKycLevel(endUserId: string, request: WalletUpdateKycLevelRequest, idempotencyKey: string): Promise<JsonObject>;
   getLimits(endUserId: string, filters?: { operationType?: string; currency?: string }): Promise<JsonObject>;
   createWallet(endUserId: string, options: { name?: string; currencies?: string[] } | undefined, idempotencyKey: string): Promise<JsonObject>;
+  /** Adds a funding card without a charge: send the customer to `url`; result by webhook or `getFundingCardSetup`. */
+  startFundingCardSetup(endUserId: string, request: WalletFundingCardSetupRequest, idempotencyKey: string): Promise<WalletFundingCardSetup>;
+  getFundingCardSetup(endUserId: string, setupId: string): Promise<WalletFundingCardSetup>;
+  listFundingCards(endUserId: string): Promise<{ items: WalletFundingCard[]; cardStorageEnabled: boolean }>;
+  deleteFundingCard(endUserId: string, cardId: string): Promise<{ deleted: boolean }>;
 }
 export class WalletAccounts {
   createAccount(walletId: string, currency: string, idempotencyKey: string): Promise<JsonObject>;
@@ -4366,6 +4552,8 @@ export class WalletPayments {
   platformBuy(request: WalletPlatformPaymentRequest, idempotencyKey: string): Promise<JsonObject & WalletPaymentDiscountFields>;
   /** Coupon / points preview; reserves nothing, fees and tax not included. */
   quote(request: WalletPaymentDiscountQuoteRequest): Promise<WalletPaymentDiscountQuote>;
+  /** Instant discount at the till (no key): send `quoteId` as `priceQuoteId` on the payment. */
+  priceBasket(request: WalletPriceBasketRequest): Promise<WalletPriceQuote>;
   approve(operationId: string, request: WalletPaymentApproveRequest, idempotencyKey: string): Promise<JsonObject>;
   collect(request: WalletCollectRequest, idempotencyKey: string): Promise<JsonObject & WalletPaymentDiscountFields>;
   get(operationId: string): Promise<JsonObject>;
@@ -4493,7 +4681,13 @@ export class WalletCoupons {
   listCodes(campaignId: string, filters?: { status?: string; batchId?: string; beforeId?: string; limit?: number }): Promise<WalletPage>;
   setCodeStatus(couponCodeId: string, request: { status: string }): Promise<JsonObject>;
   getCodeQr(couponCodeId: string): Promise<JsonObject>;
-  listRedemptions(filters?: { campaignId?: string; endUserId?: string; status?: string; limit?: number }): Promise<WalletPage>;
+  listRedemptions(filters?: { campaignId?: string; endUserId?: string; status?: string; limit?: number; channel?: 'APP' | 'QR' | 'API' | 'PANEL' | 'PAYMENT' | 'PARTNER' }): Promise<WalletPage>;
+  /** "Get code" for a customer (`wallet:reward:event`); the same `requestRef` returns the same code. */
+  claimCode(campaignId: string, request: { programId: string; endUserId: string; requestRef?: string; language?: string }): Promise<WalletCouponClaimResult>;
+  /** Partner key (`wallet:coupon:partner`): checks a code without using it. */
+  verifyPartner(request: { programId: string; couponCode: string }): Promise<{ coupon: WalletPartnerCoupon | null }>;
+  /** Partner key: marks a code as used; the same `partnerReference` replays (`replayed: true`). */
+  redeemPartner(request: { programId: string; couponCode: string; partnerReference?: string }, idempotencyKey: string): Promise<{ coupon: WalletPartnerCoupon | null; replayed: boolean }>;
 }
 
 /** Quests: an end user's quests and quest progress. */
@@ -4512,13 +4706,13 @@ export class WalletLeaderboards {
 /** Campaigns (wallet:campaign:api): templates, versions, status, display, business-funded budget and reports. */
 export class WalletCampaigns {
   listTemplates(): Promise<WalletPage>;
-  createFromTemplate(request: { templateKey: string; programId: string; name: string; asset: string; rewardQuantity: string; eventTypeCode?: string; minAmountMinor?: string; rewardType?: string; rewardOptions?: JsonObject; payerType?: string; payerAccountRef?: string; totalBudgetMinor?: string; startsAt?: string; endsAt?: string; displayMetadata?: JsonObject; refereeRewardQuantity?: string; bonusQuantity?: string; tierEveryN?: number }): Promise<JsonObject>;
+  createFromTemplate(request: { templateKey: string; programId: string; name: string; asset: string; rewardQuantity: string; eventTypeCode?: string; minAmountMinor?: string; rewardType?: string; rewardOptions?: JsonObject; payerType?: string; payerAccountRef?: string; totalBudgetMinor?: string; startsAt?: string; endsAt?: string; displayMetadata?: JsonObject; refereeRewardQuantity?: string; bonusQuantity?: string; tierEveryN?: number; basketMatch?: JsonObject; rewardBasketMatch?: JsonObject }): Promise<JsonObject>;
   list(filters?: { programId?: string; kind?: string; merchantId?: string }): Promise<WalletPage>;
-  create(request: { programId: string; name: string; asset: string; payerType?: string; payerAccountRef?: string; accrualTiming?: string; accrualDelayDays?: number; startsAt?: string; endsAt?: string; stackable?: boolean; priority?: number; exclusiveGroup?: string; perOperationCapMinor?: string; minTransactionAmountMinor?: string; totalBudgetMinor?: string; perUserCapMinor?: string; displayMetadata?: JsonObject; ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; kind?: string; rewardForm?: string; rewardTransferable?: boolean; rewardExpiryDays?: number; rewardConfig?: JsonObject; rewardLimits?: JsonObject; reviewTimeoutHours?: number; reviewTimeoutAction?: string; budgetAlertPercent?: number; paidRewardOnReversal?: string; rewardType?: string; rewardOptions?: JsonObject; variants?: JsonObject[]; ownerMerchantId?: string }): Promise<JsonObject>;
+  create(request: { programId: string; name: string; asset: string; payerType?: string; payerAccountRef?: string; accrualTiming?: string; accrualDelayDays?: number; startsAt?: string; endsAt?: string; stackable?: boolean; priority?: number; exclusiveGroup?: string; perOperationCapMinor?: string; minTransactionAmountMinor?: string; totalBudgetMinor?: string; perUserCapMinor?: string; displayMetadata?: JsonObject; ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; kind?: string; rewardForm?: string; rewardTransferable?: boolean; rewardExpiryDays?: number; rewardConfig?: JsonObject; rewardLimits?: JsonObject; reviewTimeoutHours?: number; reviewTimeoutAction?: string; budgetAlertPercent?: number; paidRewardOnReversal?: string; rewardType?: string; rewardOptions?: JsonObject; variants?: JsonObject[]; ownerMerchantId?: string; rewardSpendScope?: JsonObject; applyMode?: WalletCampaignApplyModeValue; redemptionChannel?: WalletCouponRedemptionChannelValue; partnerName?: string }): Promise<JsonObject>;
   get(campaignId: string): Promise<JsonObject>;
   copy(campaignId: string, request?: { name?: string; startsAt?: string; endsAt?: string }): Promise<JsonObject>;
-  createVersion(campaignId: string, request?: { ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; rewardConfig?: JsonObject }): Promise<JsonObject>;
-  updateVersion(versionId: string, request?: { ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; rewardConfig?: JsonObject }): Promise<JsonObject>;
+  createVersion(campaignId: string, request?: { ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; rewardConfig?: JsonObject; rewardSpendScope?: JsonObject; applyMode?: WalletCampaignApplyModeValue }): Promise<JsonObject>;
+  updateVersion(versionId: string, request?: { ruleSet?: JsonObject; calculatorType?: string; calculatorParams?: JsonObject; rewardConfig?: JsonObject; rewardSpendScope?: JsonObject; applyMode?: WalletCampaignApplyModeValue }): Promise<JsonObject>;
   submitVersion(versionId: string): Promise<JsonObject>;
   setStatus(campaignId: string, request: { targetStatus: string }): Promise<JsonObject>;
   /** Resumes a paused campaign on its approved version (not a new go-live). */
@@ -4856,6 +5050,8 @@ export interface WalletPortalQrPayRequest {
   /** Static QR only. */
   amount?: WalletAmount;
   locale?: string;
+  /** Instant discount quote from `priceQrPay()` (business dynamic QR). */
+  priceQuoteId?: string;
 }
 export interface WalletPortalQrPayCompleteRequest extends WalletPortalCompleteRequest {
   operationId: string;
@@ -4907,6 +5103,8 @@ export class WalletPortalClient {
   /** Wallet password + a code bound to the operation. Key: 8-100 of `[A-Za-z0-9_-]`. */
   startOperationStepUp(operationId: string, request: { password: string; locale?: string }, idempotencyKey: string): Promise<WalletPortalStepUpStarted>;
   verifyOperationStepUp(operationId: string, request: { challengeId: string; code: string }): Promise<WalletPortalStepUpVerified>;
+  /** Instant discount quote for a business dynamic QR (no key); static QR refused. */
+  priceQrPay(request: { payload: string; sourceWalletAccountId: string }): Promise<WalletPriceQuote>;
   payQr(request: WalletPortalQrPayRequest, idempotencyKey: string): Promise<JsonObject>;
   completeQrPay(qrId: string, request: WalletPortalQrPayCompleteRequest, idempotencyKey: string): Promise<JsonObject>;
   mintPaymentCode(currency: string): Promise<JsonObject>;
