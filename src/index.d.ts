@@ -54,6 +54,8 @@ export interface CheckoutIntent extends JsonObject {
   checkoutFormContent?: string;
   /** Optional exact backend URL. Never rebuild it from token. */
   paymentPageUrl?: string;
+  /** When `token` expires (ISO-8601), when the gateway sends it. */
+  tokenExpiresAt?: string;
 }
 export interface CheckoutIntentEnvelope extends JsonObject { data: CheckoutIntent; success?: boolean }
 export interface CheckoutPage { status: number; headers: Record<string, string>; body: string }
@@ -3972,6 +3974,73 @@ export interface WalletCardTopupRequest {
   shippingAddress?: AddressFields;
   /** Methods the payment form opens (at most 16); only narrows the program's top-up form setting. */
   paymentMethods?: Array<WalletTopupFormMethodValue | (string & {})>;
+  /** A saved funding card of the credited account's owner (`endUsers.listFundingCards`); not with `saved*`; the key needs `wallet:enduser:manage`. */
+  fundingCardId?: string;
+  /** The credited account's owner; another end user is 400 `WALLET_VALIDATION`. */
+  endUserId?: string;
+  /** Forces 3-D Secure; only `true` is accepted (`false` is 400). */
+  force3D?: true;
+}
+/** `topups.startCard()` answer. */
+export interface WalletCardTopupStart extends JsonObject {
+  operationId: string;
+  paymentId: string;
+  status: string;
+  /** Form path (also with `fundingCardId`): the script that opens the hosted form. */
+  checkoutFormContent: string | null;
+  /** `saved*` path only. */
+  threeDsHtml: string | null;
+  /** `saved*` path only. */
+  redirectUrl: string | null;
+  paymentPageUrl: string | null;
+  /** Form path: the form session the app sends to `payments/form/3d` or `payments/form/2d` (`threeDsRequired`). */
+  checkoutToken: string | null;
+  /** When `checkoutToken` expires (ISO-8601); start a new top-up after it. */
+  checkoutTokenExpiresAt: string | null;
+  /** Form path: `true` sends the card to `payments/form/3d`, `false` to `payments/form/2d`; `null` on the `saved*` path. */
+  threeDsRequired: boolean | null;
+  /** Form path: ask for the CVC unless it is `false`; `null` on the `saved*` path. */
+  cvcRequired: boolean | null;
+}
+/** `operation` of `topups.get()` (main fields). */
+export interface WalletTopupOperation extends JsonObject {
+  id: string;
+  operationType: string;
+  status: string;
+  amount: string;
+  failureCode: string | null;
+  failureReason: string | null;
+  /** The bank's reason for a refused top-up, a normalized key (`INSUFFICIENT_FUNDS`, `EXPIRED_CARD` …); `null` otherwise. */
+  declineCode: string | null;
+  paymentRef: string | null;
+}
+/** `topups.getMethods()` answer. */
+export interface WalletProgramTopupMethods extends JsonObject {
+  /** Methods `topups.startMethod()` opens (`OPEN_BANKING`, `REQUEST_TO_PAY`, `SHOPPING_LOAN`); `[]` when none. */
+  topupMethods: string[];
+  /** Methods the card top-up form opens; `["CARD"]` without a setting. */
+  topupFormMethods: Array<WalletTopupFormMethodValue | (string & {})>;
+}
+/** `topups.listMethodBanks()` answer. */
+export interface WalletMethodTopupBanks extends JsonObject {
+  items: Array<{ bankCode: string; bankName: string }>;
+}
+/** `topups.startLoanVerification()` / `topups.resendLoanVerification()` answer. */
+export interface WalletLoanTopupVerification extends JsonObject {
+  verificationId: string;
+  maskedPhone: string | null;
+  expiresAt: string | null;
+  /** The earliest moment `resendLoanVerification()` sends a new code. */
+  resendAvailableAt: string | null;
+}
+/** The loan consent text the customer accepted (its id, version and moment; the text itself is not sent). */
+export interface WalletLoanTopupConsent {
+  /** At most 128. */
+  textId: string;
+  /** At most 32. */
+  version: string;
+  /** ISO-8601 with a time zone. */
+  acceptedAt: string;
 }
 /** `endUsers.startFundingCardSetup()`: buyer and billing address as for a card top-up; no charge. */
 export interface WalletFundingCardSetupRequest {
@@ -4111,6 +4180,20 @@ export const WalletTopupFormMethod: {
   readonly SHOPPING_LOAN: 'SHOPPING_LOAN';
 };
 export type WalletTopupFormMethodValue = (typeof WalletTopupFormMethod)[keyof typeof WalletTopupFormMethod];
+/** Error codes of the shopping-loan top-up steps. */
+export const WalletLoanTopupErrorCode: {
+  readonly CODE_INVALID: 'WALLET_LOAN_CODE_INVALID';
+  readonly OTP_MAX_ATTEMPTS: 'WALLET_OTP_MAX_ATTEMPTS';
+  readonly OTP_EXPIRED: 'WALLET_OTP_EXPIRED';
+  readonly OTP_NOT_FOUND: 'WALLET_OTP_NOT_FOUND';
+  readonly OTP_COOLDOWN: 'WALLET_OTP_COOLDOWN';
+  readonly OTP_RESEND_LIMIT: 'WALLET_OTP_RESEND_LIMIT';
+  readonly APPLICANT_INVALID: 'WALLET_LOAN_APPLICANT_INVALID';
+  readonly NOT_ELIGIBLE: 'WALLET_LOAN_NOT_ELIGIBLE';
+  readonly OPERATION_STATE_INVALID: 'WALLET_OPERATION_STATE_INVALID';
+  readonly PAYMENT_UNAVAILABLE: 'WALLET_PAYMENT_UNAVAILABLE';
+};
+export type WalletLoanTopupErrorCodeValue = (typeof WalletLoanTopupErrorCode)[keyof typeof WalletLoanTopupErrorCode];
 /** Fields of one wallet basket item. */
 export const WALLET_BASKET_ITEM_FIELDS: {
   readonly required: readonly ['id', 'name', 'price', 'category1', 'itemType'];
@@ -4577,14 +4660,20 @@ export class WalletOperations {
   getReceipt(operationId: string): Promise<JsonObject>;
 }
 export class WalletTopups {
-  startCard(request: WalletCardTopupRequest, idempotencyKey: string): Promise<JsonObject>;
-  get(operationId: string): Promise<JsonObject>;
+  startCard(request: WalletCardTopupRequest, idempotencyKey: string): Promise<WalletCardTopupStart>;
+  get(operationId: string): Promise<JsonObject & { operation: WalletTopupOperation | null; history: JsonObject[] }>;
   refund(operationId: string, request: WalletTopupRefundRequest): Promise<JsonObject>;
   agent(request: WalletAgentTopupRequest, idempotencyKey: string): Promise<JsonObject>;
   startMethod(request: { method: string; creditWalletAccountId: string; amount: string; currency: string; returnUrl?: string; bankCode?: string; iban?: string; accountHolderName?: string; buyer?: JsonObject; billingAddress?: JsonObject; shippingAddress?: JsonObject }, idempotencyKey: string): Promise<JsonObject>;
-  startLoanVerification(operationId: string, request: { identityNumber: string; birthDate: string; phone: string }): Promise<JsonObject>;
+  /** `GET /programs/:programId/topup-methods` */
+  getMethods(programId: string): Promise<WalletProgramTopupMethods>;
+  /** `GET /topups/method/banks`; `programId` and `method` are required. */
+  listMethodBanks(filters: { programId: string; method: string }): Promise<WalletMethodTopupBanks>;
+  startLoanVerification(operationId: string, request: { identityNumber: string; birthDate: string; phone: string }): Promise<WalletLoanTopupVerification>;
+  /** Sends the started verification's code again (no body). */
+  resendLoanVerification(operationId: string): Promise<WalletLoanTopupVerification>;
   getLoanOffers(operationId: string, request: { verificationId: string; code: string }): Promise<JsonObject>;
-  startLoan(operationId: string, request: { offerId: string }, idempotencyKey: string): Promise<JsonObject>;
+  startLoan(operationId: string, request: { offerId: string; consent?: WalletLoanTopupConsent }, idempotencyKey: string): Promise<JsonObject>;
 }
 export class WalletPayments {
   request(request: WalletPaymentRequest, idempotencyKey: string): Promise<JsonObject & WalletPaymentDiscountFields>;

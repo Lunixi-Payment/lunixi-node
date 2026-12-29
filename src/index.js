@@ -328,6 +328,7 @@ module.exports = {
   WalletFundingCardSetupStatus: walletValues.WalletFundingCardSetupStatus,
   WalletFundingCardFailureReason: walletValues.WalletFundingCardFailureReason,
   WalletTopupFormMethod: walletValues.WalletTopupFormMethod,
+  WalletLoanTopupErrorCode: walletValues.WalletLoanTopupErrorCode,
   WALLET_BASKET_ITEM_FIELDS: walletValues.WALLET_BASKET_ITEM_FIELDS,
   WALLET_BASKET_MAX_ITEMS: walletValues.WALLET_BASKET_MAX_ITEMS,
   WALLET_ORDER_DESCRIPTION_MAX: walletValues.WALLET_ORDER_DESCRIPTION_MAX,

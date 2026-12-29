@@ -456,12 +456,26 @@ class WalletTopups {
    * `error.response.details.fields` lists the paths. Retry with a new key.
    * Optional `paymentMethods` (`WalletTopupFormMethod` codes) narrows the methods the payment
    * form opens; a method the program's top-up form does not offer is 400.
+   * Optional `fundingCardId` pays with a saved funding card of the credited account's owner
+   * (`endUsers.listFundingCards`): not with the `saved*` fields (400 `WALLET_VALIDATION`), the key
+   * also needs `wallet:enduser:manage` (403 `WALLET_INSUFFICIENT_SCOPE`), an unknown or removed
+   * card is 404 `WALLET_NOT_FOUND`. Optional `endUserId` names the owner (another end user is 400).
+   * A new card always goes through 3-D Secure; a saved funding card may be 2D when the POS limits
+   * allow it. `force3D: true` forces 3-D Secure (`false`: 400). On the form path the answer also
+   * carries `checkoutToken` (the form session), `checkoutTokenExpiresAt` (ISO-8601; start a new
+   * top-up after it), `threeDsRequired` (true: send the card to `payments/form/3d`, false:
+   * `payments/form/2d`) and `cvcRequired` (ask for the CVC unless it is false). All four are `null`
+   * on the `saved*` path.
    */
   async startCard(request, idempotencyKey) {
     return unwrap(await this.call('startCardTopup', {}, request, idempotencyKey));
   }
 
-  /** `{ operation, history }` */
+  /**
+   * `{ operation, history }`. A refused top-up carries the bank's reason as
+   * `operation.declineCode` (a normalized key such as `INSUFFICIENT_FUNDS`, `null` otherwise);
+   * `failureCode` stays as it was.
+   */
   async get(operationId) {
     return unwrap(await this.call('getTopup', { operationId }));
   }
@@ -478,6 +492,25 @@ class WalletTopups {
   /** Cash top-up through an agent of the program. */
   async agent(request, idempotencyKey) {
     return unwrap(await this.call('agentTopup', {}, request, idempotencyKey));
+  }
+
+  /**
+   * The top-up methods of a program: `{ topupMethods, topupFormMethods }`. `topupMethods` are the
+   * methods `startMethod` opens (`OPEN_BANKING`, `REQUEST_TO_PAY`, `SHOPPING_LOAN`; `[]` when none);
+   * `topupFormMethods` are the methods the card top-up form opens (`WalletTopupFormMethod`; `["CARD"]`
+   * without a setting). (`GET /programs/:programId/topup-methods`)
+   */
+  async getMethods(programId) {
+    return unwrap(await this.call('getProgramTopupMethods', { programId }));
+  }
+
+  /**
+   * Banks the customer can choose for a method top-up: `{ items: [{ bankCode, bankName }] }` (`[]`
+   * when the program does not offer the method). `programId` and `method` are required.
+   * (`GET /topups/method/banks`)
+   */
+  async listMethodBanks(filters = {}) {
+    return unwrap(await this.call('listMethodTopupBanks', { query: filters }));
   }
 
   /**
@@ -499,6 +532,16 @@ class WalletTopups {
   }
 
   /**
+   * Shopping-loan top-up: sends the started verification's code again (no body; the identity,
+   * birth date and phone are not asked again): `{ verificationId, maskedPhone, expiresAt,
+   * resendAvailableAt }`. Within 60 seconds 429 `WALLET_OTP_COOLDOWN` (`details.retryAfterSeconds`);
+   * after five codes 429 `WALLET_OTP_RESEND_LIMIT`. (`POST /topups/:operationId/loan/verification/resend`)
+   */
+  async resendLoanVerification(operationId) {
+    return unwrap(await this.call('resendLoanTopupVerification', { operationId }));
+  }
+
+  /**
    * Shopping-loan top-up: the loan offers after the code. Body: `verificationId`, `code`.
    * (`POST /topups/:operationId/loan/offers`)
    */
@@ -507,7 +550,10 @@ class WalletTopups {
   }
 
   /**
-   * Shopping-loan top-up: starts the chosen offer. Body: `offerId`. The Idempotency-Key is required.
+   * Shopping-loan top-up: starts the chosen offer. Body: `offerId`; optional `consent`
+   * (`{ textId, version, acceptedAt }`: the id and version of the consent text the customer accepted,
+   * and when, ISO-8601 with a time zone). The Idempotency-Key is required.
+   * Errors of the loan steps: `WalletLoanTopupErrorCode`.
    * (`POST /topups/:operationId/loan/start`)
    */
   async startLoan(operationId, request, idempotencyKey) {

@@ -33,6 +33,7 @@ const {
   WalletFundingCardSetupStatus,
   WalletFundingCardFailureReason,
   WalletTopupFormMethod,
+  WalletLoanTopupErrorCode,
   BasketItem,
   ConfigurationError,
   ApiError,
@@ -199,7 +200,10 @@ const INVOCATIONS = {
   'topups.refund': (w) => w.topups.refund(ID.operation, { reason: 'customer request', requesterPrincipal: 'ops-1', approverPrincipal: 'ops-2' }),
   'topups.agent': (w) => w.topups.agent({ agentId: ID.agent, creditWalletAccountId: ID.account, amount: '10000', currency: 'TRY' }, 'agent-topup-1'),
   'topups.startMethod': (w) => w.topups.startMethod({ method: 'OPEN_BANKING', creditWalletAccountId: ID.account, amount: '25000', currency: 'TRY' }, 'startMethodTopup-1'),
+  'topups.getMethods': (w) => w.topups.getMethods(ID.program),
+  'topups.listMethodBanks': (w) => w.topups.listMethodBanks({ programId: ID.program, method: 'OPEN_BANKING' }),
   'topups.startLoanVerification': (w) => w.topups.startLoanVerification(ID.operation, { identityNumber: '00000000000', birthDate: '1990-01-01', phone: '+905301234567' }),
+  'topups.resendLoanVerification': (w) => w.topups.resendLoanVerification(ID.operation),
   'topups.getLoanOffers': (w) => w.topups.getLoanOffers(ID.operation, { verificationId: 'ver-1', code: '123456' }),
   'topups.startLoan': (w) => w.topups.startLoan(ID.operation, { offerId: 'offer-1' }, 'startLoanTopupOffer-1'),
   'payments.request': (w) => w.payments.request({ buyerWalletNo: '1234567890', amount: '4990', currency: 'TRY', paymentPurpose: 'ORDER', orderRef: 'ord-1', basketItems: BASKET, orderDescription: '2 items' }, 'pay-req-1'),
@@ -347,7 +351,7 @@ test('every wallet call is signed the way SignatureGuard verifies it', async () 
   }
 });
 
-test('the methods reach all 159 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
+test('the methods reach all 162 wallet routes, each with the gateway\'s Idempotency-Key rule', async () => {
   const { client, calls } = makeClient(walletResponder);
   for (const invoke of Object.values(INVOCATIONS)) await invoke(client.wallet);
   const hit = new Set();
@@ -358,7 +362,7 @@ test('the methods reach all 159 wallet routes, each with the gateway\'s Idempote
     const hasKey = Boolean(call.headers['Idempotency-Key']);
     assert.equal(hasKey, WALLET_ROUTES[name].idempotencyKey, `${name}: Idempotency-Key ${hasKey ? 'sent' : 'missing'}`);
   }
-  assert.equal(Object.keys(WALLET_ROUTES).length, 159);
+  assert.equal(Object.keys(WALLET_ROUTES).length, 162);
   assert.deepEqual([...hit].sort(), Object.keys(WALLET_ROUTES).sort());
 });
 
@@ -759,4 +763,39 @@ test('instant discount, funding card, partner coupon and campaign values follow 
   assert.deepEqual(Object.values(WalletFundingCardSetupStatus), ['PENDING', 'COMPLETED', 'FAILED']);
   assert.deepEqual(Object.values(WalletFundingCardFailureReason), ['CARD_VERIFICATION_FAILED', 'EXPIRED', 'CARD_NOT_SAVED', 'CARD_STORAGE_DISABLED']);
   assert.deepEqual(Object.values(WalletTopupFormMethod), ['CARD', 'BANK_TRANSFER', 'OPEN_BANKING', 'SHOPPING_LOAN']);
+});
+
+test('top-up methods, method banks, loan code resend and consent', async () => {
+  const { client, calls } = makeClient();
+  const w = client.wallet;
+  await w.topups.getMethods(ID.program);
+  await w.topups.listMethodBanks({ programId: ID.program, method: 'OPEN_BANKING' });
+  await w.topups.resendLoanVerification(ID.operation);
+  const consent = { textId: 'loan-consent-tr', version: '2026-12-01', acceptedAt: '2026-12-27T10:15:00Z' };
+  await w.topups.startLoan(ID.operation, { offerId: 'offer-1', consent }, 'loan-start-1');
+  await w.topups.startCard({ creditWalletAccountId: ID.account, amount: '25000', currency: 'TRY', ...orderDetails(), fundingCardId: ID.reward, endUserId: ID.endUser, force3D: true }, 'tc-fc-1');
+  assert.equal(calls[0].method, 'GET');
+  assert.match(calls[0].url, new RegExp(`/api/v1/wallet/programs/${ID.program}/topup-methods$`));
+  assert.equal(calls[1].method, 'GET');
+  const banks = new URL(calls[1].url);
+  assert.equal(banks.pathname, '/api/v1/wallet/topups/method/banks');
+  assert.equal(banks.searchParams.get('programId'), ID.program);
+  assert.equal(banks.searchParams.get('method'), 'OPEN_BANKING');
+  assert.equal(calls[2].method, 'POST');
+  assert.match(calls[2].url, new RegExp(`/topups/${ID.operation}/loan/verification/resend$`));
+  assert.equal(calls[2].headers['Idempotency-Key'], undefined);
+  assert.ok(!calls[2].body);
+  assert.deepEqual(JSON.parse(calls[3].body), { offerId: 'offer-1', consent });
+  assert.equal(calls[3].headers['Idempotency-Key'], 'loan-start-1');
+  const card = JSON.parse(calls[4].body);
+  assert.equal(card.fundingCardId, ID.reward);
+  assert.equal(card.force3D, true);
+  assert.equal(card.endUserId, ID.endUser);
+  const sent = calls.length;
+  await assert.rejects(() => w.topups.listMethodBanks({ programId: ID.program }), /method/);
+  assert.equal(calls.length, sent);
+});
+
+test('loan top-up error codes follow the gateway', () => {
+  assert.deepEqual(Object.values(WalletLoanTopupErrorCode), ['WALLET_LOAN_CODE_INVALID', 'WALLET_OTP_MAX_ATTEMPTS', 'WALLET_OTP_EXPIRED', 'WALLET_OTP_NOT_FOUND', 'WALLET_OTP_COOLDOWN', 'WALLET_OTP_RESEND_LIMIT', 'WALLET_LOAN_APPLICANT_INVALID', 'WALLET_LOAN_NOT_ELIGIBLE', 'WALLET_OPERATION_STATE_INVALID', 'WALLET_PAYMENT_UNAVAILABLE']);
 });

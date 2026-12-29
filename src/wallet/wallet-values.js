@@ -454,6 +454,29 @@ const WalletTopupFormMethod = freeze({
   OPEN_BANKING: 'OPEN_BANKING',
   SHOPPING_LOAN: 'SHOPPING_LOAN',
 });
+/** Error codes of the shopping-loan top-up steps (`loan/verification`, `loan/verification/resend`, `loan/offers`, `loan/start`). */
+const WalletLoanTopupErrorCode = freeze({
+  /** 422 — wrong one-time code; `details.attemptsRemaining`. */
+  CODE_INVALID: 'WALLET_LOAN_CODE_INVALID',
+  /** 429 — too many wrong codes; start a new verification. */
+  OTP_MAX_ATTEMPTS: 'WALLET_OTP_MAX_ATTEMPTS',
+  /** 410 — the code expired. */
+  OTP_EXPIRED: 'WALLET_OTP_EXPIRED',
+  /** 404 — no verification for this top-up. */
+  OTP_NOT_FOUND: 'WALLET_OTP_NOT_FOUND',
+  /** 429 — a new code is not available yet; `details.retryAfterSeconds`. */
+  OTP_COOLDOWN: 'WALLET_OTP_COOLDOWN',
+  /** 429 — the most codes for this top-up were sent. */
+  OTP_RESEND_LIMIT: 'WALLET_OTP_RESEND_LIMIT',
+  /** 422 — the applicant's details were refused; `details.field`. */
+  APPLICANT_INVALID: 'WALLET_LOAN_APPLICANT_INVALID',
+  /** 422 — no loan offer for this customer. */
+  NOT_ELIGIBLE: 'WALLET_LOAN_NOT_ELIGIBLE',
+  /** 409 — the top-up is not at this step. */
+  OPERATION_STATE_INVALID: 'WALLET_OPERATION_STATE_INVALID',
+  /** 503 — the payment side is unavailable; retry later. */
+  PAYMENT_UNAVAILABLE: 'WALLET_PAYMENT_UNAVAILABLE',
+});
 const WALLET_BASKET_MAX_ITEMS = 200;
 /** `orderDescription`: the order title on the buyer's approval screen, receipt and operation lists (sent with `basketItems` only). */
 const WALLET_ORDER_DESCRIPTION_MAX = 140;
@@ -713,7 +736,11 @@ const WALLET_ROUTES = freeze({
     required: ['creditWalletAccountId', 'amount', 'currency', 'buyer', 'billingAddress'],
     // `paymentMethods`: the methods the payment form opens (`WalletTopupFormMethod`); it only
     // narrows the program's top-up form setting, a method the program does not offer is 400.
-    optional: ['fundingMerchantId', 'savedCardUserKey', 'savedCardToken', 'savedConsumerToken', 'savedPublicCardStorageToken', 'returnUrl', 'shippingAddress', 'paymentMethods'],
+    // `fundingCardId`: a saved funding card of the credited account's owner (`endUsers.listFundingCards`);
+    // not with the `saved*` fields (400), the key also needs `wallet:enduser:manage` (403).
+    // `endUserId`: the credited account's owner; another end user is 400.
+    // `force3D`: only `true` (forces 3-D Secure); `false` is 400.
+    optional: ['fundingMerchantId', 'savedCardUserKey', 'savedCardToken', 'savedConsumerToken', 'savedPublicCardStorageToken', 'returnUrl', 'shippingAddress', 'paymentMethods', 'fundingCardId', 'endUserId', 'force3D'],
   },
   getTopup: { method: 'GET', path: '/api/v1/wallet/topups/:operationId', idempotencyKey: false },
   refundTopup: {
@@ -1153,6 +1180,14 @@ const WALLET_ROUTES = freeze({
 
   // Top-up by open banking / request-to-pay / shopping loan (`method`); the loan steps follow
   // the operation the method top-up returned.
+  // The methods a program offers: `topupMethods` for `startMethodTopup`, `topupFormMethods` for the card top-up form.
+  getProgramTopupMethods: { method: 'GET', path: '/api/v1/wallet/programs/:programId/topup-methods', idempotencyKey: false },
+  // Banks the customer can choose for an open banking top-up (`bankCode` goes to `startMethodTopup`).
+  listMethodTopupBanks: {
+    method: 'GET', path: '/api/v1/wallet/topups/method/banks', idempotencyKey: false,
+    query: ['programId', 'method'],
+    requiredQuery: ['programId', 'method'],
+  },
   startMethodTopup: {
     method: 'POST', path: '/api/v1/wallet/topups/method', idempotencyKey: true,
     required: ['method', 'creditWalletAccountId', 'amount', 'currency'],
@@ -1162,6 +1197,9 @@ const WALLET_ROUTES = freeze({
     method: 'POST', path: '/api/v1/wallet/topups/:operationId/loan/verification', idempotencyKey: false,
     required: ['identityNumber', 'birthDate', 'phone'],
   },
+  // A new code for the started verification (no body): 429 `WALLET_OTP_COOLDOWN` within 60 seconds,
+  // 429 `WALLET_OTP_RESEND_LIMIT` after five codes.
+  resendLoanTopupVerification: { method: 'POST', path: '/api/v1/wallet/topups/:operationId/loan/verification/resend', idempotencyKey: false },
   getLoanTopupOffers: {
     method: 'POST', path: '/api/v1/wallet/topups/:operationId/loan/offers', idempotencyKey: false,
     required: ['verificationId', 'code'],
@@ -1169,6 +1207,8 @@ const WALLET_ROUTES = freeze({
   startLoanTopupOffer: {
     method: 'POST', path: '/api/v1/wallet/topups/:operationId/loan/start', idempotencyKey: true,
     required: ['offerId'],
+    // `consent`: `{ textId, version, acceptedAt }` of the loan consent text the customer accepted (kept).
+    optional: ['consent'],
   },
 
   // Merchant-vouched customer session (permission `wallet:customer-session:create`).
@@ -1265,6 +1305,7 @@ module.exports = {
   WalletFundingCardSetupStatus,
   WalletFundingCardFailureReason,
   WalletTopupFormMethod,
+  WalletLoanTopupErrorCode,
   WALLET_ORDER_DESCRIPTION_MAX,
   WALLET_BASKET_QUANTITY_PATTERN,
   WALLET_BASKET_VAT_RATE_PATTERN,
